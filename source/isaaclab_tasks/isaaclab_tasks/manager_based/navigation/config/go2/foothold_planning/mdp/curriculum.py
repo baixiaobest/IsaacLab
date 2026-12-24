@@ -7,7 +7,8 @@ class Schedule:
     stride_initial: float = 0.10
     stride_max: float = 0.20
     stride_increment: float = 0.02
-    nominal_frequency: float = 1.25
+    speed_initial: float = 0.125
+    speed_max: float = 1.0
     tolerance_initial: float = 0.07
     tolerance_final: float = 0.05
     tolerance_decrement: float = 0.01
@@ -37,7 +38,9 @@ class Curriculum:
         tolerance = max(
             c.tolerance_final, c.tolerance_initial - max(0, self.level - self.distance_steps) * c.tolerance_decrement
         )
-        return stride, stride * c.nominal_frequency, 0.05 if c.fixed_evaluation else tolerance
+        progress = min(self.level / self.distance_steps, 1.0) if self.distance_steps else 1.0
+        speed = c.speed_initial + progress * (c.speed_max - c.speed_initial)
+        return stride, speed, 0.05 if c.fixed_evaluation else tolerance
 
     def update(self, minimum):
         c = self.cfg

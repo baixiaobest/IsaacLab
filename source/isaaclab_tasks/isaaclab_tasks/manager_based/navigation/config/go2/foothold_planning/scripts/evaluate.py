@@ -12,10 +12,10 @@ from statistics import mean, median
 
 from isaaclab.app import AppLauncher
 
-PROTOCOL_VERSION = "foothold-command-grid-v1"
-SPEEDS = (0.125, 0.20, 0.25)
+PROTOCOL_VERSION = "foothold-command-grid-v2"
+SPEEDS = (0.25, 0.50, 1.00)
 STRIDES = (0.10, 0.15, 0.20)
-DIRECTIONS = (0, -45, 45, -90, 90, 180)
+DIRECTIONS = (0, -45, 45, -90, 90, -135, 135, 180)
 TERMINATIONS = ("fall", "stall", "far", "success", "timeout")
 REQUIRED_HITS = 5
 

@@ -1,3 +1,5 @@
+from math import radians
+
 import torch
 from ..foothold_generator import generate, yaw
 
@@ -22,14 +24,17 @@ class Commands:
         self.mean = zeros(1)
         self.offsets = torch.tensor(env.cfg.offsets, device=env.device)
         self.legs = torch.arange(4, device=env.device)
+        self.direction_min, self.direction_max = map(radians, env.cfg.travel_direction_range_deg)
         self.evaluation_command = None
         self.rows = torch.arange(n, device=env.device)[:, None]
 
     def reset(self, ids, root, curriculum):
         stride, speed, tol = curriculum.parameters()
-        direction_rad = 0.0
+        direction_rad = self.direction_min
         if self.evaluation_command is not None:
             stride, speed, direction_rad = self.evaluation_command
+        elif self.direction_min != self.direction_max:
+            direction_rad = root.new_empty(len(root)).uniform_(self.direction_min, self.direction_max)
         self.sequence[ids] = generate(root, self.offsets, stride, self.sequence.shape[1], direction_rad)
         self.target[ids] = self.sequence[ids, 0]
         self.speed[ids] = speed
