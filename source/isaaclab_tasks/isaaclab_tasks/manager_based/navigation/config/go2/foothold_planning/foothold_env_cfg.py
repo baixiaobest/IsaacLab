@@ -52,6 +52,8 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     length: int = 64
     offsets = ((0.143, 0.170, 0.0), (0.143, -0.170, 0.0), (-0.279, 0.171, 0.0), (-0.279, -0.171, 0.0))
     travel_direction_range_deg: tuple[float, float] = (-180.0, 180.0)
+    travel_speed_range_mps: tuple[float, float] | None = None
+    stride_range_m: tuple[float, float] | None = None
     radius: float = 0.022
     force_on: float = 5.0
     force_off: float = 2.0
@@ -96,9 +98,12 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
 
 @configclass
 class FootholdEnvCfg_PLAY(FootholdEnvCfg):
+    travel_direction_range_deg: tuple[float, float] = (-180.0, 180.0)
+    travel_speed_range_mps: tuple[float, float] | None = (0.25, 1.0)
+    stride_range_m: tuple[float, float] | None = (0.10, 0.20)
+
     def __post_init__(self):
         super().__post_init__()
         self.scene.num_envs = 4
-        self.travel_direction_range_deg = (0.0, 0.0)
         self.schedule.frozen = True
         self.schedule.level = 7

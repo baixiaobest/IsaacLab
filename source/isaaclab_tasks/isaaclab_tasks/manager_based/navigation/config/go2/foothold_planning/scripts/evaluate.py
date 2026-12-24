@@ -192,6 +192,9 @@ def main():
     cfg.seed = args.seed
     cfg.schedule.level = 7
     cfg.schedule.frozen = cfg.schedule.fixed_evaluation = True
+    # Keep startup resets fixed before run_batch installs the scenario command.
+    cfg.travel_direction_range_deg = (0.0, 0.0)
+    cfg.travel_speed_range_mps = cfg.stride_range_m = None
     cfg.markers = False
     agent = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
     agent = handle_deprecated_rsl_rl_cfg(agent, version("rsl-rl-lib"))

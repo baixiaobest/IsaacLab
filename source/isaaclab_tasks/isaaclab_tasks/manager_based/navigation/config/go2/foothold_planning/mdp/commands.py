@@ -25,6 +25,8 @@ class Commands:
         self.offsets = torch.tensor(env.cfg.offsets, device=env.device)
         self.legs = torch.arange(4, device=env.device)
         self.direction_min, self.direction_max = map(radians, env.cfg.travel_direction_range_deg)
+        self.speed_range = env.cfg.travel_speed_range_mps
+        self.stride_range = env.cfg.stride_range_m
         self.evaluation_command = None
         self.rows = torch.arange(n, device=env.device)[:, None]
 
@@ -33,8 +35,13 @@ class Commands:
         direction_rad = self.direction_min
         if self.evaluation_command is not None:
             stride, speed, direction_rad = self.evaluation_command
-        elif self.direction_min != self.direction_max:
-            direction_rad = root.new_empty(len(root)).uniform_(self.direction_min, self.direction_max)
+        else:
+            if self.direction_min != self.direction_max:
+                direction_rad = root.new_empty(len(root)).uniform_(self.direction_min, self.direction_max)
+            if self.speed_range is not None:
+                speed = root.new_empty((len(root), 1)).uniform_(*self.speed_range)
+            if self.stride_range is not None:
+                stride = root.new_empty((len(root), 1)).uniform_(*self.stride_range)
         self.sequence[ids] = generate(root, self.offsets, stride, self.sequence.shape[1], direction_rad)
         self.target[ids] = self.sequence[ids, 0]
         self.speed[ids] = speed
