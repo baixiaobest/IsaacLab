@@ -9,6 +9,7 @@ from importlib.metadata import version
 from itertools import product
 from pathlib import Path
 from statistics import mean, median
+from time import monotonic
 
 from isaaclab.app import AppLauncher
 
@@ -187,6 +188,19 @@ def summarize(scenario, rows, errors):
     return result
 
 
+def print_progress(completed, total, started_at, scenario_index, scenario_count, name=None):
+    elapsed = monotonic() - started_at
+    eta = f"{elapsed * (total - completed) / completed:.1f}s" if completed else "n/a"
+    status = "writing_artifacts" if name is None else "running"
+    stage = "finalizing" if name is None else f"seed {args.seed} (1/1)"
+    scenario = "" if name is None else f", scenario {scenario_index}/{scenario_count} {name}"
+    print(
+        f"[EVAL] {status}: {completed}/{total} episodes ({100 * completed / total:.1f}%), "
+        f"{stage}, elapsed {elapsed:.1f}s, ETA {eta}{scenario}",
+        flush=True,
+    )
+
+
 def main():
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
     cfg.seed = args.seed
@@ -208,10 +222,15 @@ def main():
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "case_manifest.json").write_bytes(manifest_bytes)
         results = {}
+        started_at = monotonic()
+        scenario_count = len(manifest["scenarios"])
+        total = args.episodes * scenario_count
+        completed = 0
         with (args.out / "episodes.csv").open("w", newline="", encoding="utf-8") as output:
             writer = None
-            for name, scenario in manifest["scenarios"].items():
+            for index, (name, scenario) in enumerate(manifest["scenarios"].items(), start=1):
                 rows, errors = [], []
+                print_progress(completed, total, started_at, index, scenario_count, name)
                 for start in range(0, args.episodes, env.num_envs):
                     cases = manifest["cases"][start : start + env.num_envs]
                     for row, samples in run_batch(vec, policy, scenario, cases, base_quat):
@@ -222,8 +241,11 @@ def main():
                         writer.writerow(row)
                         rows.append(row)
                         errors.extend(samples)
+                    completed += len(cases)
+                    print_progress(completed, total, started_at, index, scenario_count, name)
                 results[name] = summarize(scenario, rows, errors)
                 print(f"{name}: {results[name]}", flush=True)
+        print_progress(completed, total, started_at, scenario_count, scenario_count)
         summary = dict(
             protocol_version=PROTOCOL_VERSION,
             manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
