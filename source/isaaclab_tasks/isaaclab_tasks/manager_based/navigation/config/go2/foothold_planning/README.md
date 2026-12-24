@@ -59,16 +59,26 @@ Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot
 
 ## Training contract
 
-- `foothold_env_cfg.py` defines the flat plane, Go2, sensor, resets, 20 s episodes and weights. Ground friction is 1.0 and restitution is zero. No disturbances or randomization are active.
-- `foothold_generator.py` generates 80 sets in reset heading coordinates. Each foot starts one stride beyond its nominal stance. Training samples one travel angle uniformly from −180° to +180° relative to each robot’s reset yaw. The sampled path remains fixed in world space until that environment resets. Set `env.travel_direction_range_deg` to narrow the range or use identical endpoints for a fixed angle. The evaluator supplies its own scenario angle. Only the four active targets enter observations. Each foot has its own timer. Finished legs hold their last target.
-- `foothold_env.py` samples contacts after each 5 ms physics step. `mdp/touchdown.py` requires two consecutive samples above 5 N or below 2 N for stance or liftoff. Liftoff during the first 0.50 s of reset settling cannot arm scoring. After liftoff, scoring uses the first confirmed contact's onset position and original target, even across a 20 ms policy boundary. A miss keeps the same target until a successful retry.
+- `foothold_env_cfg.py` defines the flat plane, Go2, sensor, resets, 20 s episodes and weights. Ground friction is 1.0 and restitution is zero. The physical parameters are fixed.
+- `foothold_generator.py` generates 80 sets per moving segment. Each foot starts one stride beyond its nominal stance. Each moving segment samples a travel angle uniformly from −180° to +180° relative to the yaw at activation. The path stays fixed in world space until the command changes. Set `env.travel_direction_range_deg` to narrow the range or use identical endpoints for a fixed angle. The evaluator supplies its own scenario angle. Only the four active targets enter observations. Each foot has its own timer. Finished legs hold their last target.
+- `foothold_env.py` samples contacts after each 5 ms physics step. `mdp/touchdown.py` requires two consecutive samples above 5 N or below 2 N for stance or liftoff. Liftoff during the first 0.50 s of reset settling cannot arm scoring. For moving commands, scoring after liftoff uses the first confirmed contact's onset position and original target, even across a 20 ms policy boundary. A miss keeps the same target until a successful retry.
 - The actor receives body linear and angular velocity, projected gravity, relative joint positions, joint velocities, previous action, four yaw-frame XYZ targets relative to the base and commanded speed (58). The critic adds true linear velocity, confirmed contacts, world contact forces and ground friction (78). Both MLPs use normalized inputs and 512/256/128 ELU hidden layers. The 12 desired joint positions equal the asset defaults plus 0.25 rad times the action.
 - A hit requires horizontal error within tolerance. It earns 1 + 0.5 exp(−3D error² / tolerance²) once. A miss earns −0.05 with no accuracy bonus. A fall costs 5. Event terms cancel the reward manager's dt scaling. Continuous terms include speed tracking with weight 0.2 and width 0.3 m/s over a rolling 25-sample mean, slip, collision, torque, joint limits and action rate. Power is measured with zero reward weight.
 - End reasons in priority order are physical failure (confirmed base force above 10 N or tilt above 60°), 4 s stall, active target beyond 0.8 m horizontally, all legs finished and timeout. Only timeout bootstraps.
 
+### Stop and go commands
+
+Training pre-samples two independent 10 s commands per 20 s episode. Each has a 10% probability of standing. Tune `env.command_resampling_time_s` and `env.stationary_probability`. The switch preserves physical state, elapsed time, level and cumulative moving hits. It restarts target timers, contact scoring and the speed averaging window. Play and paired evaluation keep their single moving command.
+
+A stationary command sets speed to zero and holds four world-space goals. At reset the goals use the settled foot offsets. A mid-episode stop centers the nominal stance on the current base position and yaw. Feet already planted in tolerance earn the one-time completion and accuracy bonuses after settling, without lifting again. Reaching a goal never advances the stationary sequence. Stall detection pauses while fall, distance and timeout checks remain active.
+
+- Hold pays up to 5 per second for the mean contact-weighted Gaussian placement accuracy across four feet, with horizontal error scaled by the current tolerance.
+- Stillness pays up to 2 per second for low horizontal velocity (0.1 m/s scale). Stability pays up to 1 per second for low angular velocity (0.3 rad/s scale). These replace moving speed tracking during a stop.
+- Each confirmed liftoff after placement costs 0.2. Shared penalties remain active. Monitor `Command/stationary_fraction`, `Stationary/liftoffs` and the per-term rewards.
+
 ### Curriculum
 
-Each environment starts at level 0. At every reset it samples frequency uniformly within the assigned level and keeps it fixed for the episode. Tune `Schedule` in `mdp/curriculum.py`.
+Each environment starts at level 0. Each moving segment samples frequency uniformly within the assigned level. Tune `Schedule` in `mdp/curriculum.py`.
 
 | Level | Same-leg stride | Frequency | Tolerance |
 | --- | --- | --- | --- |
@@ -77,7 +87,7 @@ Each environment starts at level 0. At every reset it samples frequency uniforml
 | 4–5 | 22, 25 cm | 1.5–4 Hz | 7 cm |
 | 6–7 | 25 cm | 1.5–4 Hz | 6, 5 cm |
 
-Every leg must complete at least `ceil(0.70 × 20 × frequency_hz)` hits. The full horizon applies even on early termination. Passing advances one level and failure keeps the current level. After passing level 7, that environment samples uniformly from all eight levels on every reset. Manual resets never promote.
+Every leg must complete at least `ceil(0.70 × sum(segment_seconds × frequency_hz))` moving hits. The full planned horizon applies even on early termination. A 3 Hz segment followed by a stop requires 21 hits per leg. Stationary placements never count toward promotion and an entirely stationary episode cannot promote. Passing advances one level and failure keeps the current level. After passing level 7, that environment samples uniformly from all eight levels on every reset. Manual resets never promote.
 
 ### Diagnostics and evaluation
 

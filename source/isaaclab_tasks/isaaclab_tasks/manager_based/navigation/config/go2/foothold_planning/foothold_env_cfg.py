@@ -9,6 +9,7 @@ from isaaclab.utils import configclass
 from isaaclab_assets.robots.unitree import UNITREE_GO2_CFG
 from .mdp import observations as obs, rewards as rew, terminations
 from .mdp.curriculum import Schedule
+from .mdp.commands import switch_commands
 
 
 @configclass
@@ -50,6 +51,8 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     scene = Scene(num_envs=512, env_spacing=3.0)
     schedule = Schedule()
     length: int = 80
+    command_resampling_time_s: float | None = 10.0
+    stationary_probability: float = 0.10
     offsets = ((0.143, 0.170, 0.0), (0.143, -0.170, 0.0), (-0.279, 0.171, 0.0), (-0.279, -0.171, 0.0))
     travel_direction_range_deg: tuple[float, float] = (-180.0, 180.0)
     stride_range_m: tuple[float, float] | None = None
@@ -74,13 +77,15 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     rewards = {
         **{
             k: RewardTermCfg(func=rew.event, weight=w, params={"key": k})
-            for k, w in dict(completion=1.0, accuracy=0.5, miss=-0.05).items()
+            for k, w in dict(completion=1.0, accuracy=0.5, miss=-0.05, liftoff=-0.2).items()
         },
         **{
             k: RewardTermCfg(func=rew.rate, weight=w, params={"key": k})
-            for k, w in dict(slip=-0.1, collision=-1.0, torque=-0.0002, power=0.0).items()
+            for k, w in dict(slip=-0.1, collision=-1.0, torque=-0.0002, power=0.0, hold=5.0).items()
         },
         "speed": RewardTermCfg(func=rew.speed, weight=0.2),
+        "still": RewardTermCfg(func=rew.still, weight=2.0),
+        "stable": RewardTermCfg(func=rew.stable, weight=1.0),
         "fall": RewardTermCfg(func=rew.fall, weight=-5.0),
         "limits": RewardTermCfg(func=mdp.joint_pos_limits, weight=-10.0),
         "smooth": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.01),
@@ -96,10 +101,17 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = 4
         self.sim.physics_material = self.scene.terrain.physics_material
         self.episode_length_s = 20.0
+        if self.command_resampling_time_s is not None:
+            # Use integer policy ticks per row, independent of staggered episode resets.
+            self.events["switch_commands"] = EventTermCfg(
+                func=switch_commands, mode="interval", interval_range_s=(0., 0.), is_global_time=True
+            )
 
 
 @configclass
 class FootholdEnvCfg_PLAY(FootholdEnvCfg):
+    command_resampling_time_s: float | None = None
+    stationary_probability: float = 0.0
     travel_direction_range_deg: tuple[float, float] = (-180.0, 180.0)
     frequency_range_hz: tuple[float, float] | None = (1.5, 4.0)
     stride_range_m: tuple[float, float] | None = (0.10, 0.25)

@@ -50,6 +50,8 @@ def test_mixed_reset_batch_uses_full_horizon_even_on_early_exit():
     c = SimpleNamespace(index=torch.tensor([[21, 21, 21, 21], [56, 56, 56, 55], [8, 8, 8, 8]]),
                         frequency=torch.tensor([[1.5], [4.], [2.5]]), steps=torch.tensor([[1000], [1000], [200]]),
                         stall=torch.zeros(3, 4), stride=torch.full((3, 1), .1), speed=torch.ones(3, 1))
+    c.prior_hits = torch.zeros_like(c.index)
+    c.expected = c.frequency * 20.
     env = SimpleNamespace(schedule=schedule, cmd=c, num_envs=3, device="cpu", max_episode_length=1000,
                           step_dt=.02, physics_dt=.005, raw={}, manual=False,
                           cfg=SimpleNamespace(decimation=4, confirmation=2, episode_length_s=20., settling_time=.5))

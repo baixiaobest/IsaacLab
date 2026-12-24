@@ -1,6 +1,6 @@
 """Physics integrals and statistics for completed rows only."""
 
-from .curriculum import hit_targets
+from .curriculum import required_hits
 import torch
 from ..foothold_generator import LEGS
 
@@ -12,6 +12,8 @@ class Metrics:
             k: torch.zeros(n, device=env.device)
             for k in ("xy", "z", "error", "fixed", "slip", "energy", "spread", "travel", "sse")
         }
+        for key in ("frequency", "stride", "command", "stationary", "liftoffs", "cadence_integral"):
+            self.values[key] = torch.zeros(n, device=env.device)
         self.cycles = torch.zeros_like(env.cmd.index)
         self.stance = torch.zeros_like(env.cmd.stall)
         self.contacts = torch.zeros_like(self.cycles)
@@ -55,10 +57,11 @@ class Metrics:
         v = self.values
         seconds = (env.cmd.steps[ids] * env.step_dt - env.cfg.settling_time).clamp_min(0)
         hz = self.contacts[ids] / seconds.clamp_min(env.physics_dt)
+        commanded = v["cadence_integral"][ids, None] / seconds.clamp_min(env.physics_dt)
         distance = v["travel"][ids]
         return {
             "physical_frequency_hz": hz.mean(1),
-            "frequency_error_hz": (hz - env.cmd.frequency[ids]).abs().mean(1),
+            "frequency_error_hz": (hz - commanded).abs().mean(1),
             "waiting_touchdowns": v["taps"][ids].clone(),
             "waiting_ratio": v["waiting"][ids] / (4 * seconds[:, 0]).clamp_min(env.physics_dt),
             "max_step_difference": v["spread"][ids].clone(),
@@ -71,6 +74,12 @@ class Metrics:
     def step(self, env, speed):
         c = env.cmd
         v = self.values
+        v["frequency"] += c.frequency[:, 0]
+        v["stride"] += c.stride[:, 0]
+        v["command"] += c.speed[:, 0]
+        v["stationary"] += c.stationary[:, 0]
+        v["liftoffs"] += env.events["liftoff"]
+        v["cadence_integral"] += c.frequency[:, 0] * env.step_dt * (c.steps[:, 0] > round(env.cfg.settling_time / env.step_dt))
         v["travel"] += speed * env.step_dt
         v["sse"] += (c.mean[:, 0] - c.speed[:, 0]).square()
 
@@ -89,7 +98,7 @@ class Metrics:
         duration = steps * env.step_dt
         cycles = self.cycles[ids]
         attempts = cycles.sum(1)
-        hits = c.index[ids]
+        hits = c.prior_hits[ids] + c.index[ids]
         total = attempts.sum()
         v = {k: x[ids] for k, x in self.values.items()}
         result = {
@@ -99,7 +108,7 @@ class Metrics:
             "Placement/spread": v["spread"],
             "Motion/duration": duration,
             "Motion/speed": v["travel"] / duration,
-            "Motion/command": c.speed[ids, 0],
+            "Motion/command": v["command"] / steps,
             "Motion/rmse": (v["sse"] / steps).sqrt(),
             "Motion/distance": v["travel"],
             "Motion/slip": v["slip"],
@@ -127,21 +136,26 @@ class Metrics:
         else:
             for key in ("success", "miss", "fixed5"):
                 result["Placement/" + key] = 0.0
-        expected, required = hit_targets(c.frequency[ids], env.cfg.episode_length_s, s.cfg.promotion_hit_ratio)
+        expected = c.expected[ids]
+        required = required_hits(expected, s.cfg.promotion_hit_ratio)
         minimum = hits.amin(1, keepdim=True)
-        passed = minimum >= required
-        progressing = ~s.completed[ids]
+        passed = (expected > 0) & (minimum >= required)
+        progressing = ~s.completed[ids] & (expected > 0)
         s.update(ids, passed)
         result.update({
             "Curriculum/mean_level": s.level.float().mean(),
             "Curriculum/completed_ratio": s.completed.float().mean(),
             "Curriculum/expected_hits": expected.flatten(),
             "Curriculum/required_hits": required.flatten().float(),
-            "Curriculum/min_hit_ratio": (minimum / expected).flatten(),
-            "Command/frequency_hz": c.frequency[ids, 0],
-            "Command/stride_m": c.stride[ids, 0],
-            "Command/speed_mps": c.speed[ids, 0],
+            "Command/frequency_hz": v["frequency"] / steps,
+            "Command/stride_m": v["stride"] / steps,
+            "Command/speed_mps": v["command"] / steps,
+            "Command/stationary_fraction": v["stationary"] / steps,
+            "Stationary/liftoffs": v["liftoffs"],
         })
+        moving = expected > 0
+        if moving.any():
+            result["Curriculum/min_hit_ratio"] = minimum[moving] / expected[moving]
         if not s.cfg.frozen and progressing.any():
             result["Curriculum/promotion_rate"] = passed[progressing].float().mean()
         for level in range(s.last + 1):

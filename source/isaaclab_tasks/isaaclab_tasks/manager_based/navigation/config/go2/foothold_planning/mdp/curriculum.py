@@ -18,10 +18,14 @@ class Schedule:
     fixed_evaluation: bool = False
 
 
+def required_hits(expected, ratio):
+    return torch.ceil(expected * ratio).long()
+
+
 def hit_targets(frequency, horizon_s, ratio):
     """Always use the full horizon, including for a fall or another early exit."""
     expected = frequency * horizon_s
-    return expected, torch.ceil(expected * ratio).long()
+    return expected, required_hits(expected, ratio)
 
 
 class Curriculum:

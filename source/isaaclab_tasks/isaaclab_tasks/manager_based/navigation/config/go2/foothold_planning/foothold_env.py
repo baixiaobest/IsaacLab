@@ -6,6 +6,7 @@ from .mdp.curriculum import Curriculum
 from .mdp.touchdown import Contacts
 from .mdp.terminations import classify
 from .mdp.metrics import Metrics
+from .mdp.rewards import stationary_contact
 
 
 class FootholdEnv(ManagerBasedRLEnv):
@@ -26,8 +27,8 @@ class FootholdEnv(ManagerBasedRLEnv):
         self.base_count = torch.zeros_like(self.episode_length_buf)
         self.fallen = self.base_count.bool()
         self.forces = torch.zeros_like(self.cmd.target)
-        self.events = {k: torch.zeros(self.num_envs, device=self.device) for k in ("completion", "accuracy", "miss")}
-        self.rates = {k: torch.zeros_like(self.events["miss"]) for k in ("power", "torque", "slip", "collision")}
+        self.events = {k: torch.zeros(self.num_envs, device=self.device) for k in ("completion", "accuracy", "miss", "liftoff")}
+        self.rates = {k: torch.zeros_like(self.events["miss"]) for k in ("power", "torque", "slip", "collision", "hold")}
         self.metrics = Metrics(self)
         self.display = None
         self.marker_point = torch.zeros_like(self.cmd.target)
@@ -92,6 +93,8 @@ class FootholdEnv(ManagerBasedRLEnv):
             cfg.confirmation,
             settled=settled,
         )
+        if c.probability:
+            stationary_contact(self, pos, was_stance)
         if draw_markers:
             self.marker_point = torch.where(attempt[..., None], self.contact.point, self.marker_point)
             self.marker_kind = torch.where(attempt, 6 - hit.long(), self.marker_kind)

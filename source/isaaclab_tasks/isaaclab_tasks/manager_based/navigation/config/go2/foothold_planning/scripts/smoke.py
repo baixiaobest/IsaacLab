@@ -46,6 +46,25 @@ with torch.inference_mode():
         atol=0.01,
         rtol=0,
     )
+    if c.segment_steps and c.probability and args.num_envs >= 2:
+        # Hold a real, settled stance past the stall limit, then resume in one row only.
+        ids = torch.arange(args.num_envs, device=env.device)
+        c.plan[:, 0] = 0
+        c.plan[:, 1] = 0
+        c.plan[0, 1, :2] = torch.tensor([0.1, 2.5], device=env.device)
+        c.expected[:] = (c.plan[:, :, 1] * c.durations).sum(1, keepdim=True)
+        c.activate(ids, env.robot.data.root_state_w, 0)
+        c.steps.zero_()
+        target = c.target.clone()
+        for _ in range(c.segment_steps - 1):
+            _, reward, d, t, _ = env.step(action)
+            assert torch.isfinite(reward).all() and not (d | t).any()
+        assert c.placed.all() and not c.index.any() and not c.stall.any()
+        torch.testing.assert_close(c.target, target)
+        env.step(action)
+        assert c.steps.eq(c.segment_steps).all() and not c.segment_age.any()
+        assert c.speed[0].item() == 0.25 and not c.speed[1:].any()
+        print("PASS stationary hold and command switch", c.segment_steps)
     # Exercise completion and timeout in the same reset batch.
     c.index[0] = cfg.length
     env.episode_length_buf.fill_(env.max_episode_length - 1)
@@ -56,6 +75,7 @@ with torch.inference_mode():
         # A completed maximum-level row must keep randomizing after failure.
         env.schedule.level[0] = env.schedule.last
         env.reset(env_ids=torch.tensor([0], device=env.device))
+        c.expected[0] = 50
         c.index[0] = cfg.length
         env.step(action)
         assert env.schedule.completed[0].item() and not env.schedule.completed[1:].any()
