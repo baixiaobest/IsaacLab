@@ -12,6 +12,23 @@
             "console": "integratedTerminal"
         },
         {
+            "name": "Train RL Task: GO2 Foothold Planning",
+            "type": "debugpy",
+            "request": "launch",
+            "console": "integratedTerminal",
+            "python": "${userHome}/python_isaaclab.sh",
+            "cwd": "${workspaceFolder}",
+            "program": "${workspaceFolder}/scripts/reinforcement_learning/rsl_rl/train.py",
+            "args": [
+                "--task", "Isaac-Foothold-Planning-Unitree-Go2-v0",
+                "--num_envs", "512",
+                "--max_iterations", "5000",
+                "--logger", "tensorboard",
+                "--seed", "42",
+                "--headless"
+            ]
+        },
+        {
             "name": "Python: Attach (windows-x86_64/linux-x86_64)",
             "type": "python",
             "request": "attach",

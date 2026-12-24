@@ -1,0 +1,65 @@
+"""Run a bounded simulation check with both privileged and policy observations."""
+
+import argparse
+from isaaclab.app import AppLauncher
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--task", default="Isaac-Foothold-Planning-Unitree-Go2-v0")
+parser.add_argument("--num_envs", type=int, default=16)
+parser.add_argument("--steps", type=int, default=1000)
+AppLauncher.add_app_launcher_args(parser)
+args = parser.parse_args()
+app = AppLauncher(args).app
+import gymnasium as gym
+import torch
+import isaaclab_tasks
+from isaaclab_tasks.utils import parse_env_cfg
+from isaaclab_tasks.manager_based.navigation.config.go2.foothold_planning.mdp import observations
+
+cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
+cfg.seed = 42
+env = gym.make(args.task, cfg=cfg).unwrapped
+with torch.inference_mode():
+    obs, _ = env.reset()
+    c = env.cmd
+    assert obs["policy"].shape == (args.num_envs, 58) and obs["privileged"].shape == (args.num_envs, 20)
+    env.forces.fill_(100.0)
+    torch.testing.assert_close(observations.policy(env), obs["policy"])
+    action = torch.zeros(args.num_envs, 12, device=env.device)
+    for step in range(60):
+        env.step(action)
+        if step % 5 == 0:
+            print("Standing", step, "foot forces", env.forces[0].norm(dim=-1), "cycles", env.metrics.cycles[0])
+    feet = env.robot.data.body_pos_w[:, env.feet]
+    print(
+        "standing XYZ relative to origin",
+        (feet - env.scene.env_origins[:, None]).mean(0),
+        "force",
+        env.forces.norm(dim=-1).mean(0),
+    )
+    assert (feet[:, :, 2] - cfg.radius).abs().max() < 0.01
+    assert env.contact.stance.all() and not c.index.any()
+    assert not env.metrics.cycles.any(), "Reset settling produced false touchdowns"
+    torch.testing.assert_close(
+        (feet - env.scene.env_origins[:, None])[:, :, :2],
+        c.offsets[None, :, :2].expand(args.num_envs, -1, -1),
+        atol=0.01,
+        rtol=0,
+    )
+    # Exercise completion and timeout in the same reset batch.
+    c.index[0] = cfg.length
+    env.episode_length_buf.fill_(env.max_episode_length - 1)
+    _, _, d, t, _ = env.step(action)
+    assert d[0] and not t[0] and t[1:].all() and not c.index.any()
+    for i in range(args.steps):
+        if i == args.steps // 2:
+            old = c.steps.clone()
+            env.reset(env_ids=torch.arange(0, args.num_envs, 2, device=env.device))
+            assert not c.steps[::2].any() and torch.equal(c.steps[1::2], old[1::2])
+        obs, r, d, t, _ = env.step(action.uniform_(-1, 1))
+        assert not (d & t).any()
+        assert all(torch.isfinite(x).all() for x in (*obs.values(), action, r, c.target, c.history))
+        assert ((c.index >= 0) & (c.index <= cfg.length)).all()
+    print("PASS", args.steps, "steps, peak torch MiB", torch.cuda.max_memory_allocated() / 2**20)
+env.close()
+app.close()
