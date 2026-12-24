@@ -1,54 +1,56 @@
-from collections import deque
 from dataclasses import dataclass
+
+import torch
 
 
 @dataclass
 class Schedule:
     stride_initial: float = 0.10
-    stride_max: float = 0.20
-    stride_increment: float = 0.02
-    speed_initial: float = 0.125
-    speed_max: float = 1.0
-    tolerance_initial: float = 0.07
-    tolerance_final: float = 0.05
-    tolerance_decrement: float = 0.01
-    window_size: int = 100
-    min_completions_per_leg: int = 5
-    promotion_ratio: float = 0.8
+    stride_increment: float = 0.03
+    stride_max: float = 0.25
+    frequency_min: float = 1.5
+    frequency_max_by_level: tuple[float, ...] = (3., 3., 3.5, 3.5, 4., 4., 4., 4.)
+    tolerance_by_level: tuple[float, ...] = (0.07,) * 6 + (0.06, 0.05)
+    promotion_hit_ratio: float = 0.70
+    randomize_after_max_level: bool = True
     level: int = 0
     frozen: bool = False
     fixed_evaluation: bool = False
 
 
+def hit_targets(frequency, horizon_s, ratio):
+    """Always use the full horizon, including for a fall or another early exit."""
+    expected = frequency * horizon_s
+    return expected, torch.ceil(expected * ratio).long()
+
+
 class Curriculum:
-    def __init__(self, cfg):
+    def __init__(self, cfg, n, device):
         self.cfg = cfg
-        self.level = cfg.level
-        self.window = deque(maxlen=cfg.window_size)
-        self.distance_steps = round((cfg.stride_max - cfg.stride_initial) / cfg.stride_increment)
-        self.last = self.distance_steps + round(
-            (cfg.tolerance_initial - cfg.tolerance_final) / cfg.tolerance_decrement
-        )
-        if not 0 <= self.level <= self.last:
-            raise ValueError("Invalid curriculum level")
+        self.last = len(cfg.frequency_max_by_level) - 1
+        if not 0 <= cfg.level <= self.last or len(cfg.tolerance_by_level) != self.last + 1:
+            raise ValueError("Invalid initial level or mismatched curriculum tables")
+        if not 0 < cfg.frequency_min <= min(cfg.frequency_max_by_level) or not 0 < cfg.promotion_hit_ratio <= 1:
+            raise ValueError("Invalid frequency bounds or promotion ratio")
+        self.level = torch.full((n, 1), cfg.level, device=device, dtype=torch.long)
+        self.completed = torch.zeros_like(self.level, dtype=torch.bool)
+        self.upper = torch.tensor(cfg.frequency_max_by_level, device=device)
+        self.tolerance = torch.tensor(cfg.tolerance_by_level, device=device)
 
-    def parameters(self):
+    def parameters(self, ids):
         c = self.cfg
-        stride = min(c.stride_max, c.stride_initial + self.level * c.stride_increment)
-        tolerance = max(
-            c.tolerance_final, c.tolerance_initial - max(0, self.level - self.distance_steps) * c.tolerance_decrement
-        )
-        progress = min(self.level / self.distance_steps, 1.0) if self.distance_steps else 1.0
-        speed = c.speed_initial + progress * (c.speed_max - c.speed_initial)
-        return stride, speed, 0.05 if c.fixed_evaluation else tolerance
+        level = self.level[ids]
+        stride = (c.stride_initial + level * c.stride_increment).clamp_max(c.stride_max)
+        freq = c.frequency_min + torch.rand_like(stride) * (self.upper[level] - c.frequency_min)
+        return stride, freq, self.tolerance[level]
 
-    def update(self, minimum):
-        c = self.cfg
-        if c.frozen or self.level == self.last:
+    def update(self, ids, passed):
+        if self.cfg.frozen:
             return
-        for n in minimum:
-            self.window.append(n >= c.min_completions_per_leg)
-            if len(self.window) == c.window_size and sum(self.window) >= c.promotion_ratio * c.window_size:
-                self.level += 1
-                self.window.clear()
-                break
+        level = self.level[ids]
+        mastered = self.completed[ids] | ((level == self.last) & passed)
+        self.completed[ids] = mastered
+        next_level = (level + passed).clamp_max(self.last)
+        if self.cfg.randomize_after_max_level:
+            next_level = torch.where(mastered, torch.randint_like(level, self.last + 1), next_level)
+        self.level[ids] = next_level

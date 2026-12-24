@@ -8,12 +8,14 @@ from foothold_planning.foothold_generator import leg_ids
 
 def test_sequence_partial_reset_and_speed():
     cfg = SimpleNamespace(
-        length=2, offsets=[[0., 0., 0.]] * 4, travel_direction_range_deg=(0., 0.),
-        travel_speed_range_mps=None, stride_range_m=None,
+        scheduled_advancement=True, max_step_difference=1, length=2, offsets=[[0., 0., 0.]] * 4, travel_direction_range_deg=(0., 0.),
+        frequency_range_hz=None, stride_range_m=None,
     )
-    env = SimpleNamespace(num_envs=2, device="cpu", cfg=cfg)
+    env = SimpleNamespace(num_envs=2, device="cpu", physics_dt=.005, cfg=cfg)
+    cfg.scheduled_advancement = False
+    cfg.max_step_difference = None
     c=Commands(env)
-    schedule=Curriculum(Schedule())
+    schedule=Curriculum(Schedule(), 2, "cpu")
     root=torch.tensor([[1.,2.,.4,1.,0.,0.,0.]]*2)
     c.reset([0,1],root,schedule)
     torch.testing.assert_close(c.target[0,0],torch.tensor([1.1,2.,0.]))
@@ -33,15 +35,15 @@ def test_sequence_partial_reset_and_speed():
 
 def test_evaluation_direction_translates_each_stance_in_reset_yaw_frame():
     env = SimpleNamespace(
-        num_envs=1, device="cpu",
+        num_envs=1, device="cpu", physics_dt=.005,
         cfg=SimpleNamespace(
-            length=2, offsets=[[0.2, 0.1, 0.0]] * 4, travel_direction_range_deg=(-180., 180.),
-            travel_speed_range_mps=(0.5, 1.0), stride_range_m=(0.17, 0.20),
+            scheduled_advancement=True, max_step_difference=1, length=2, offsets=[[0.2, 0.1, 0.0]] * 4, travel_direction_range_deg=(-180., 180.),
+            frequency_range_hz=(1.5, 4.0), stride_range_m=(0.17, 0.20),
         ),
     )
     commands = Commands(env)
     commands.evaluation_command = (0.15, 0.25, math.pi / 2)
-    schedule = Curriculum(Schedule(frozen=True, fixed_evaluation=True))
+    schedule = Curriculum(Schedule(frozen=True, fixed_evaluation=True), 1, "cpu")
     q = math.sqrt(0.5)
     root = torch.tensor([[1.0, 2.0, 0.4, q, 0.0, 0.0, q]])
     commands.reset([0], root, schedule)
@@ -56,12 +58,12 @@ def test_evaluation_direction_translates_each_stance_in_reset_yaw_frame():
 
 def test_training_directions_are_seeded_per_environment_and_survive_partial_reset():
     cfg = SimpleNamespace(
-        length=2, offsets=[[0.2, 0.1, 0.0]] * 4, travel_direction_range_deg=(-180., 180.),
-        travel_speed_range_mps=None, stride_range_m=None,
+        scheduled_advancement=True, max_step_difference=1, length=2, offsets=[[0.2, 0.1, 0.0]] * 4, travel_direction_range_deg=(-180., 180.),
+        frequency_range_hz=None, stride_range_m=None,
     )
-    env = SimpleNamespace(num_envs=2, device="cpu", cfg=cfg)
+    env = SimpleNamespace(num_envs=2, device="cpu", physics_dt=.005, cfg=cfg)
     commands = Commands(env)
-    schedule = Curriculum(Schedule())
+    schedule = Curriculum(Schedule(), 2, "cpu")
     root = torch.tensor([[0., 0., 0.4, 1., 0., 0., 0.]] * 2)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
@@ -82,11 +84,11 @@ def test_training_directions_are_seeded_per_environment_and_survive_partial_rese
 
 def test_play_speeds_and_strides_are_seeded_per_environment():
     cfg = SimpleNamespace(
-        length=2, offsets=[[0.2, 0.1, 0.0]] * 4, travel_direction_range_deg=(-180., 180.),
-        travel_speed_range_mps=(0.25, 1.0), stride_range_m=(0.10, 0.20),
+        scheduled_advancement=True, max_step_difference=1, length=2, offsets=[[0.2, 0.1, 0.0]] * 4, travel_direction_range_deg=(-180., 180.),
+        frequency_range_hz=(1.5, 4.0), stride_range_m=(0.10, 0.20),
     )
-    commands = Commands(SimpleNamespace(num_envs=2, device="cpu", cfg=cfg))
-    schedule = Curriculum(Schedule(level=7, frozen=True))
+    commands = Commands(SimpleNamespace(num_envs=2, device="cpu", physics_dt=.005, cfg=cfg))
+    schedule = Curriculum(Schedule(level=7, frozen=True), 2, "cpu")
     root = torch.tensor([[0., 0., 0.4, 1., 0., 0., 0.]] * 2)
 
     with torch.random.fork_rng(devices=[]):
@@ -95,8 +97,9 @@ def test_play_speeds_and_strides_are_seeded_per_environment():
         speeds = commands.speed.clone()
         sequence = commands.sequence.clone()
         strides = (sequence[:, 1, 0, :2] - sequence[:, 0, 0, :2]).norm(dim=1)
-        assert ((0.25 <= speeds) & (speeds <= 1.0)).all()
+        assert ((0.15 <= speeds) & (speeds <= 0.8)).all()
         assert ((0.10 <= strides) & (strides <= 0.20)).all()
+        torch.testing.assert_close(speeds, commands.frequency * commands.stride)
         assert not torch.allclose(speeds[0], speeds[1])
         assert not torch.allclose(strides[0], strides[1])
 

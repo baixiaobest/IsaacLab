@@ -51,6 +51,17 @@ with torch.inference_mode():
     env.episode_length_buf.fill_(env.max_episode_length - 1)
     _, _, d, t, _ = env.step(action)
     assert d[0] and not t[0] and t[1:].all() and not c.index.any()
+    if not cfg.schedule.frozen:
+        assert c.level[0].item() == 1 and not c.level[1:].any()
+        # A completed maximum-level row must keep randomizing after failure.
+        env.schedule.level[0] = env.schedule.last
+        env.reset(env_ids=torch.tensor([0], device=env.device))
+        c.index[0] = cfg.length
+        env.step(action)
+        assert env.schedule.completed[0].item() and not env.schedule.completed[1:].any()
+        env.episode_length_buf[0] = env.max_episode_length - 1
+        env.step(action)
+        assert env.schedule.completed[0].item()
     for i in range(args.steps):
         if i == args.steps // 2:
             old = c.steps.clone()
@@ -59,6 +70,8 @@ with torch.inference_mode():
         obs, r, d, t, _ = env.step(action.uniform_(-1, 1))
         assert not (d & t).any()
         assert all(torch.isfinite(x).all() for x in (*obs.values(), action, r, c.target, c.history))
+        assert ((c.index.amax(1) - c.index.amin(1)) <= 1).all()
+        torch.testing.assert_close(c.speed, c.stride * c.frequency)
         assert ((c.index >= 0) & (c.index <= cfg.length)).all()
     print("PASS", args.steps, "steps, peak torch MiB", torch.cuda.max_memory_allocated() / 2**20)
 env.close()

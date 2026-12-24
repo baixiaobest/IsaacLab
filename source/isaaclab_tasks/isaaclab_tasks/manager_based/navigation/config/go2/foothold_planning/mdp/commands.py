@@ -1,4 +1,4 @@
-from math import ceil, isfinite, radians
+from math import radians
 
 import torch
 from ..foothold_generator import generate, yaw
@@ -13,16 +13,18 @@ class Commands:
 
         self.sequence = zeros(env.cfg.length, 4, 3)
         self.index = zeros(4).long()
-        self.frequency = getattr(env.cfg, "step_frequency_hz", 2.5)
-        self.coupled_spacing = getattr(env.cfg, "speed_dependent_spacing", False)
-        self.max_gap = getattr(env.cfg, "max_step_difference", None)
+        self.frequency = zeros(1)
+        self.stride = zeros(1)
+        self.frequency_range = env.cfg.frequency_range_hz
+        if self.frequency_range is not None and not 0 < self.frequency_range[0] <= self.frequency_range[1]:
+            raise ValueError("Invalid frequency_range_hz")
+        self.max_gap = env.cfg.max_step_difference
         if self.max_gap is not None and (not isinstance(self.max_gap, int) or self.max_gap < 1):
             raise ValueError("max_step_difference must be a positive integer or None")
-        if not isfinite(self.frequency) or self.frequency <= 0:
-            raise ValueError("step_frequency_hz must be finite and positive")
-        timed = getattr(env.cfg, "scheduled_advancement", False)
-        self.period_ticks = ceil(1 / (self.frequency * env.physics_dt)) if timed else 0
-        self.gated = self.period_ticks > 0 or self.max_gap is not None
+        self.timed = env.cfg.scheduled_advancement
+        self.physics_dt = env.physics_dt
+        self.period_ticks = zeros(1).long()
+        self.gated = self.timed or self.max_gap is not None
         # index counts successes. While waiting, display the previous (completed) goal.
         self.waiting = torch.zeros_like(self.index, dtype=torch.bool)
         self.age = torch.zeros_like(self.index)
@@ -38,25 +40,29 @@ class Commands:
         self.offsets = torch.tensor(env.cfg.offsets, device=env.device)
         self.legs = torch.arange(4, device=env.device)
         self.direction_min, self.direction_max = map(radians, env.cfg.travel_direction_range_deg)
-        self.speed_range = env.cfg.travel_speed_range_mps
         self.stride_range = env.cfg.stride_range_m
         self.evaluation_command = None
         self.rows = torch.arange(n, device=env.device)[:, None]
 
     def reset(self, ids, root, curriculum):
-        stride, speed, tol = curriculum.parameters()
         direction_rad = self.direction_min
         if self.evaluation_command is not None:
             stride, speed, direction_rad = self.evaluation_command
+            frequency = speed / stride
+            tol = curriculum.cfg.tolerance_by_level[-1]
         else:
+            stride, frequency, tol = curriculum.parameters(ids)
             if self.direction_min != self.direction_max:
                 direction_rad = root.new_empty(len(root)).uniform_(self.direction_min, self.direction_max)
-            if self.speed_range is not None:
-                speed = root.new_empty((len(root), 1)).uniform_(*self.speed_range)
-            if self.coupled_spacing:
-                stride = speed / self.frequency
-            elif self.stride_range is not None:
-                stride = root.new_empty((len(root), 1)).uniform_(*self.stride_range)
+            if self.frequency_range is not None:
+                frequency.uniform_(*self.frequency_range)
+            if self.stride_range is not None:
+                stride.uniform_(*self.stride_range)
+            speed = stride * frequency
+        self.frequency[ids] = frequency
+        self.stride[ids] = stride
+        if self.timed:
+            self.period_ticks[ids] = ((1 / self.physics_dt) / self.frequency[ids]).ceil().long()
         if self.gated:
             self.waiting[ids] = False
             self.age[ids] = 0
@@ -64,7 +70,7 @@ class Commands:
         self.target[ids] = self.sequence[ids, 0]
         self.speed[ids] = speed
         self.tol[ids] = tol
-        self.level[ids] = curriculum.level
+        self.level[ids] = curriculum.level[ids]
         angle = yaw(root[:, 3:7]) + direction_rad
         self.direction[ids] = torch.stack((angle.cos(), angle.sin()), 1)
         for v in (self.index, self.stall, self.history, self.steps, self.mean):

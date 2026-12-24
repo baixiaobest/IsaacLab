@@ -22,7 +22,7 @@ class FootholdEnv(ManagerBasedRLEnv):
         assert self.robot.num_joints == 12
         self.cmd = Commands(self)
         self.contact = Contacts(self.num_envs, self.device)
-        self.schedule = Curriculum(self.cfg.schedule)
+        self.schedule = Curriculum(self.cfg.schedule, self.num_envs, self.device)
         self.base_count = torch.zeros_like(self.episode_length_buf)
         self.fallen = self.base_count.bool()
         self.forces = torch.zeros_like(self.cmd.target)
@@ -80,6 +80,7 @@ class FootholdEnv(ManagerBasedRLEnv):
         if c.gated:
             # A liftoff while holding a completed goal cannot arm its successor.
             settled = settled & ~c.waiting
+        was_stance = self.contact.stance.clone()
         attempt, hit, accuracy, xy, z, error = self.contact.sample(
             self.forces.norm(dim=-1),
             pos,
@@ -106,8 +107,9 @@ class FootholdEnv(ManagerBasedRLEnv):
         self.rates["slip"] += slip
         self.rates["torque"] += d.applied_torque.square().sum(1)
         self.rates["collision"] += (force[:, self.forbidden].norm(dim=-1) > 10).sum(1)
-        self.metrics.sample(self, attempt, xy, z, error, slip, power)
+        self.metrics.sample(self, attempt, xy, z, error, slip, power, was_stance)
         c.advance(hit, self.physics_dt)
+        self.metrics.track_spread(c.index)
         if self._sim_step_counter % cfg.decimation == 0:
             speed = c.sample_speed(d.root_lin_vel_w)
             if self.record:
@@ -115,6 +117,8 @@ class FootholdEnv(ManagerBasedRLEnv):
                 self.last_velocity = d.root_lin_vel_w[:, :2].clone()
                 self.last_yaw = yaw(d.root_quat_w)
             self.metrics.step(self, speed)
+            if self.record:
+                self.last_gait = self.metrics.snapshot(self)
             classify(self)
             if draw_markers:
                 if self.display is None:

@@ -1,7 +1,6 @@
 """Physics integrals and statistics for completed rows only."""
 
-import json
-from pathlib import Path
+from .curriculum import hit_targets
 import torch
 from ..foothold_generator import LEGS
 
@@ -15,12 +14,32 @@ class Metrics:
         }
         self.cycles = torch.zeros_like(env.cmd.index)
         self.stance = torch.zeros_like(env.cmd.stall)
+        self.contacts = torch.zeros_like(self.cycles)
+        self.phase_ticks = torch.zeros_like(self.cycles)
+        self.phase_known = torch.zeros_like(self.cycles, dtype=torch.bool)
+        for key in ("waiting", "taps", "swing", "swing_count", "support", "support_count"):
+            self.values[key] = torch.zeros(n, device=env.device)
         # Each counted touchdown requires a confirmed liftoff and landing.
         size = env.max_episode_length * env.cfg.decimation // (2 * env.cfg.confirmation) + 1
         self.errors = torch.zeros(n, 4, size, device=env.device)
 
-    def sample(self, env, attempt, xy, z, error, slip, power):
+    def sample(self, env, attempt, xy, z, error, slip, power, was_stance):
         v = self.values
+        settled = env.cmd.steps >= round(env.cfg.settling_time / env.step_dt)
+        changed = (was_stance != env.contact.stance) & settled
+        landed = changed & env.contact.stance
+        self.contacts += landed
+        waiting = env.cmd.waiting & settled & (env.cmd.index < env.cfg.length)
+        v["waiting"] += waiting.sum(1) * env.physics_dt
+        v["taps"] += (landed & waiting).sum(1)
+        # Only average complete phases between two observed transitions.
+        self.phase_ticks += 1
+        for name, mask in (("swing", landed), ("support", changed & was_stance)):
+            valid = mask & self.phase_known
+            v[name] += (self.phase_ticks * valid).sum(1) * env.physics_dt
+            v[name + "_count"] += valid.sum(1)
+        self.phase_ticks.masked_fill_(changed, 0)
+        self.phase_known |= changed
         for key, x in (("xy", xy), ("z", z), ("error", error), ("fixed", xy <= 0.05)):
             v[key] += (attempt * x).sum(1)
         self.errors.scatter_add_(2, self.cycles.unsqueeze(-1), (attempt * error).unsqueeze(-1))
@@ -29,10 +48,29 @@ class Metrics:
         v["slip"] += slip * env.physics_dt
         v["energy"] += power * env.physics_dt
 
+    def track_spread(self, index):
+        self.values["spread"] = torch.maximum(self.values["spread"], index.amax(1) - index.amin(1))
+
+    def snapshot(self, env, ids=slice(None)):
+        v = self.values
+        seconds = (env.cmd.steps[ids] * env.step_dt - env.cfg.settling_time).clamp_min(0)
+        hz = self.contacts[ids] / seconds.clamp_min(env.physics_dt)
+        distance = v["travel"][ids]
+        return {
+            "physical_frequency_hz": hz.mean(1),
+            "frequency_error_hz": (hz - env.cmd.frequency[ids]).abs().mean(1),
+            "waiting_touchdowns": v["taps"][ids].clone(),
+            "waiting_ratio": v["waiting"][ids] / (4 * seconds[:, 0]).clamp_min(env.physics_dt),
+            "max_step_difference": v["spread"][ids].clone(),
+            "swing_s": v["swing"][ids] / v["swing_count"][ids],
+            "stance_s": v["support"][ids] / v["support_count"][ids],
+            "energy_per_m": v["energy"][ids] / distance.where(distance > 0.001, torch.nan),
+            "slip_m": v["slip"][ids].clone(),
+        }
+
     def step(self, env, speed):
         c = env.cmd
         v = self.values
-        v["spread"] = torch.maximum(v["spread"], c.index.amax(1) - c.index.amin(1))
         v["travel"] += speed * env.step_dt
         v["sse"] += (c.mean[:, 0] - c.speed[:, 0]).square()
 
@@ -40,7 +78,7 @@ class Metrics:
         result = {}
         if not env.manual:
             result = self.summary(env, ids)
-        for x in (*self.values.values(), self.stance, self.cycles, self.errors):
+        for x in (*self.values.values(), self.stance, self.cycles, self.errors, self.contacts, self.phase_ticks, self.phase_known):
             x[ids] = 0
         return result
 
@@ -89,21 +127,26 @@ class Metrics:
         else:
             for key in ("success", "miss", "fixed5"):
                 result["Placement/" + key] = 0.0
-        eligible = (steps == env.episode_length_buf[ids]) & (c.level[ids, 0] == s.level)
-        old = s.level
-        if not s.cfg.frozen and old < s.last:
-            s.update(hits.amin(1)[eligible].tolist())
-        stride, _, tol = s.parameters()
-        result.update(
-            {
-                "Schedule/level": float(s.level),
-                "Schedule/stride": stride,
-                "Schedule/tolerance": tol,
-                "Schedule/count": float(len(s.window)),
-                "Schedule/ratio": sum(s.window) / max(1, len(s.window)),
-            }
-        )
-        if old != s.level and env.cfg.log_dir:
-            with (Path(env.cfg.log_dir) / "levels.jsonl").open("a") as f:
-                print(json.dumps(dict(step=env.common_step_counter, level=s.level)), file=f)
+        expected, required = hit_targets(c.frequency[ids], env.cfg.episode_length_s, s.cfg.promotion_hit_ratio)
+        minimum = hits.amin(1, keepdim=True)
+        passed = minimum >= required
+        progressing = ~s.completed[ids]
+        s.update(ids, passed)
+        result.update({
+            "Curriculum/mean_level": s.level.float().mean(),
+            "Curriculum/completed_ratio": s.completed.float().mean(),
+            "Curriculum/expected_hits": expected.flatten(),
+            "Curriculum/required_hits": required.flatten().float(),
+            "Curriculum/min_hit_ratio": (minimum / expected).flatten(),
+            "Command/frequency_hz": c.frequency[ids, 0],
+            "Command/stride_m": c.stride[ids, 0],
+            "Command/speed_mps": c.speed[ids, 0],
+        })
+        if not s.cfg.frozen and progressing.any():
+            result["Curriculum/promotion_rate"] = passed[progressing].float().mean()
+        for level in range(s.last + 1):
+            result[f"Curriculum/level_{level}"] = (s.level == level).float().mean()
+        for key, value in self.snapshot(env, ids).items():
+            if key not in ("energy_per_m", "swing_s", "stance_s", "slip_m"):
+                result[f"Gait/{key}"] = value
         return result

@@ -1,6 +1,6 @@
 # Go2 foothold-conditioned locomotion
 
-The flat-plane task trains a Go2 to place each foot at an independent world target while tracking a soft speed command. The policy chooses when to lift and land. There is no clock, leg ordering, prescribed swing, air-time reward or terrain scan. The training pipeline has passed short runs. Learned command following remains unverified.
+The flat-plane task trains a Go2 to place each foot at an independent world target while tracking a soft speed command. The policy chooses when to lift and land. Target release uses a per-leg timer. The policy sees the commanded speed and current targets, with no additional timing observations. The training pipeline has passed short runs. Learned command following remains unverified.
 
 ## Run from the IsaacLab repository root
 
@@ -28,7 +28,7 @@ Use `--logger wandb --log_project_name go2_foothold_planning` for an authenticat
 
 ### Resume, play and evaluate
 
-Replace the example run and model with the intended checkpoint. For resume, use the **level at checkpoint time** from the initial config and the run's `levels.jsonl` promotion records (policy steps since that run began, 24 per iteration). Resume restores the network, optimizer and normalization through RSL-RL. The promotion window restarts empty. A level override is required to continue beyond level zero. Use `env.schedule.frozen=true` to train at a fixed level.
+Replace the example run and model with the intended checkpoint. Resume restores the policy, optimizer and normalization. Per-environment curriculum state starts fresh at `env.schedule.level` (default 0). Set `env.schedule.frozen=true` to hold the initial level.
 
 ```bash
 RUN=2026-12-24_18-25-33
@@ -47,26 +47,20 @@ python "$PKG/scripts/evaluate.py" --task "$PLAY" --checkpoint "$CHECKPOINT" \
 
 ## Interactive Play commands
 
-Play uses level 7 tolerance and samples direction (−180° to +180° relative to reset yaw) and speed (0.25–0.50 m/s) once per episode. Set `--seed` for repeatable sampling. Tune these controls in `FootholdEnvCfg_PLAY` or pass the corresponding `env.` overrides to Play.
-
-- `step_frequency_hz=2.5` sets the per-leg command rate. With `speed_dependent_spacing=True`, same-leg spacing equals speed divided by frequency (10–20 cm). Disable it to use `stride_range_m`.
-- `scheduled_advancement=True` keeps each goal visible for at least 0.4 s from activation. A late hit can advance immediately. A miss keeps the same target. The timer starts at reset for the first target.
-- `max_step_difference=1` holds leading legs until the slowest leg catches up. A waiting foot cannot score again or accumulate stall time. Each newly active target requires a fresh liftoff.
-
-These controls limit target progression. Physical foot contacts can still occur faster. At 2.5 Hz the 20 s Play episode ends before all 64 targets per leg can be released. Training and the paired evaluator retain immediate independent advancement.
-
-To reproduce the original Play commands, append the following overrides to the Play command.
+Play uses 5 cm tolerance, direction from −180° to +180° relative to reset yaw, cadence from 1.5 to 4 Hz and spacing from 10 to 25 cm. Command speed equals spacing times frequency. For forward travel at 0.5 m/s, append these overrides to the Play command.
 
 ```bash
-env.scheduled_advancement=false env.speed_dependent_spacing=false env.max_step_difference=null 'env.travel_speed_range_mps=[0.25,1.0]'
+'env.frequency_range_hz=[2.5,2.5]' 'env.stride_range_m=[0.20,0.20]' 'env.travel_direction_range_deg=[0,0]'
 ```
+
+Training and Play release the next target after a hit when at least one period has passed since activation and the leg can advance without exceeding the one-step lead. Waiting feet keep their completed targets, pause the stall timer and cannot earn additional rewards. A fresh liftoff is required to score the next target. Physical contacts can still occur faster than the command rate.
 
 Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot surface points, green and red mark last confirmed hits and misses, and cyan marks the travel direction.
 
 ## Training contract
 
 - `foothold_env_cfg.py` defines the flat plane, Go2, sensor, resets, 20 s episodes and weights. Ground friction is 1.0 and restitution is zero. No disturbances or randomization are active.
-- `foothold_generator.py` generates 64 sets in reset heading coordinates. Each foot starts one stride beyond its nominal stance. Training samples one travel angle uniformly from −180° to +180° relative to each robot’s reset yaw. The sampled path remains fixed in world space until that environment resets. Set `env.travel_direction_range_deg` to narrow the range or use identical endpoints for a fixed angle. The evaluator supplies its own scenario angle. Only the four active targets enter observations. Each successful foot advances alone. Finished legs hold their last target.
+- `foothold_generator.py` generates 80 sets in reset heading coordinates. Each foot starts one stride beyond its nominal stance. Training samples one travel angle uniformly from −180° to +180° relative to each robot’s reset yaw. The sampled path remains fixed in world space until that environment resets. Set `env.travel_direction_range_deg` to narrow the range or use identical endpoints for a fixed angle. The evaluator supplies its own scenario angle. Only the four active targets enter observations. Each foot has its own timer. Finished legs hold their last target.
 - `foothold_env.py` samples contacts after each 5 ms physics step. `mdp/touchdown.py` requires two consecutive samples above 5 N or below 2 N for stance or liftoff. Liftoff during the first 0.50 s of reset settling cannot arm scoring. After liftoff, scoring uses the first confirmed contact's onset position and original target, even across a 20 ms policy boundary. A miss keeps the same target until a successful retry.
 - The actor receives body linear and angular velocity, projected gravity, relative joint positions, joint velocities, previous action, four yaw-frame XYZ targets relative to the base and commanded speed (58). The critic adds true linear velocity, confirmed contacts, world contact forces and ground friction (78). Both MLPs use normalized inputs and 512/256/128 ELU hidden layers. The 12 desired joint positions equal the asset defaults plus 0.25 rad times the action.
 - A hit requires horizontal error within tolerance. It earns 1 + 0.5 exp(−3D error² / tolerance²) once. A miss earns −0.05 with no accuracy bonus. A fall costs 5. Event terms cancel the reward manager's dt scaling. Continuous terms include speed tracking with weight 0.2 and width 0.3 m/s over a rolling 25-sample mean, slip, collision, torque, joint limits and action rate. Power is measured with zero reward weight.
@@ -74,27 +68,28 @@ Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot
 
 ### Curriculum
 
-Tune `Schedule` in `mdp/curriculum.py`. Commanded speed ramps from 0.125 to 1.0 m/s across the five stride increases, then stays at 1.0 m/s while tolerance tightens.
+Each environment starts at level 0. At every reset it samples frequency uniformly within the assigned level and keeps it fixed for the episode. Tune `Schedule` in `mdp/curriculum.py`.
 
-| Level | Same-leg stride | Speed | Tolerance and sigma |
+| Level | Same-leg stride | Frequency | Tolerance |
 | --- | --- | --- | --- |
-| 0–5 | 10 to 20 cm in 2 cm increments | 0.125 to 1.0 m/s | 7 cm |
-| 6 | 20 cm | 1.0 m/s | 6 cm |
-| 7 | 20 cm | 1.0 m/s | 5 cm |
+| 0–1 | 10, 13 cm | 1.5–3 Hz | 7 cm |
+| 2–3 | 16, 19 cm | 1.5–3.5 Hz | 7 cm |
+| 4–5 | 22, 25 cm | 1.5–4 Hz | 7 cm |
+| 6–7 | 25 cm | 1.5–4 Hz | 6, 5 cm |
 
-Promote when 80 of the latest 100 eligible episodes have at least five hits on every leg. Failures count. Exclude manual resets, shortened startup episodes and old-level trials. Clear the window at promotion and apply new settings to resetting rows only. The level stays fixed throughout an episode.
+Every leg must complete at least `ceil(0.70 × 20 × frequency_hz)` hits. The full horizon applies even on early termination. Passing advances one level and failure keeps the current level. After passing level 7, that environment samples uniformly from all eight levels on every reset. Manual resets never promote.
 
 ### Diagnostics and evaluation
 
-TensorBoard groups include Placement, Motion, Frequency, Duty, Stall, Schedule, Raw and per-term rewards. Placement ratios pool events within each reset batch. Zero-attempt batches report zero success and omit undefined errors. Inspect counts alongside ratios. Frequent stalls, index spread, speed overshoot and high miss frequency deserve attention before increasing difficulty.
+Monitor `Curriculum` for level fractions and progression, `Command` for sampled commands and `Gait` for actual cadence, cadence error, waiting contacts and step spread. The legacy `Frequency` group counts scored attempts only. Physical cadence excludes the first 0.50 s, counts all confirmed stance onsets and averages over legs. Waiting touchdowns sum over all four legs. Phase durations use complete phases only. Energy per meter uses positive net displacement along the command direction.
 
-Evaluation crosses three commanded speeds (0.25, 0.50 and 1.0 m/s), three same-leg strides (0.10, 0.15 and 0.20 m), and eight travel directions (0°, ±45°, ±90°, ±135° and 180°) for 72 scenarios. The travel direction is relative to the robot yaw at reset and remains fixed in world coordinates. Each target translates its foot's nominal stance along that direction. The simulator uses a 5 cm placement tolerance and the same 20 s limit in every scenario.
+Default evaluation crosses eight directions with strides of 10, 15, 20 and 25 cm and frequencies of 1.5, 2.5, 3 and 4 Hz. All 128 scenarios use 5 cm tolerance, a 20 s horizon, scheduled advancement and a maximum lead of one step. At 100 seeded cases per scenario a full evaluation runs 12,800 episodes. Use `--smoke --episodes 2 --num_envs 2` for two forward scenarios. Use `--protocol legacy` for the previous 72 speed/stride/direction scenarios with independent advancement, 64 targets and five hits per leg.
 
 The evaluator samples reset yaw offsets uniformly within ±15° from the supplied seed and reuses those cases in every scenario. `--episodes` sets the number of cases **per scenario**. Keep the simulator build, GPU, and batch size fixed when reproducing a run. The policy uses inference actions. Simulator floating-point repeatability can depend on the execution environment.
 
 - `case_manifest.json` records the scenario commands, seeded reset offsets and rollout settings. `summary.json` records its SHA-256 and protocol version for ResearchAgent comparisons.
 - `episodes.csv` records each case's termination and duration, per-foot placement, first-attempt measurements, achieved speed, speed error, lateral motion and yaw drift.
-- `summary.json` reports five-hit completion on all four legs, including completion without a fall through episode end. Fall, stall, target-too-far, sequence completion and timeout rates use all cases in a scenario. First-attempt hit rate and error use only observed first attempts. An undefined rate or error is null.
+- `summary.json` reports completion on all four legs under the selected protocol, including completion without a fall through episode end. Fall, stall, target-too-far, sequence completion and timeout rates use all cases in a scenario. First-attempt hit rate and error use only observed first attempts. An undefined rate or error is null.
 
 ## Training and legacy evaluation validation on 2026-12-24
 

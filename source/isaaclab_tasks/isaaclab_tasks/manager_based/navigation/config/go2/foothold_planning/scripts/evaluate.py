@@ -12,7 +12,7 @@ from statistics import mean, median
 
 from isaaclab.app import AppLauncher
 
-PROTOCOL_VERSION = "foothold-command-grid-v2"
+LEGACY_VERSION = "foothold-command-grid-v2"
 SPEEDS = (0.25, 0.50, 1.00)
 STRIDES = (0.10, 0.15, 0.20)
 DIRECTIONS = (0, -45, 45, -90, 90, -135, 135, 180)
@@ -21,6 +21,8 @@ REQUIRED_HITS = 5
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--task", default="Isaac-Foothold-Planning-Unitree-Go2-Play-v0")
+parser.add_argument("--protocol", choices=("frequency", "legacy"), default="frequency")
+parser.add_argument("--smoke", action="store_true", help="Evaluate only two forward scenarios.")
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--episodes", type=int, default=100, help="Seeded reset cases per scenario.")
 parser.add_argument("--num_envs", type=int, default=16)
@@ -30,6 +32,8 @@ AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 if args.episodes < 1 or args.num_envs < 1:
     parser.error("--episodes and --num_envs must be positive.")
+legacy = args.protocol == "legacy"
+PROTOCOL_VERSION = LEGACY_VERSION if legacy else "foothold-frequency-grid-v3"
 app = AppLauncher(args).app
 
 import gymnasium as gym
@@ -39,6 +43,7 @@ import isaaclab_tasks
 from isaaclab.utils.math import quat_mul
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 from isaaclab_tasks.manager_based.navigation.config.go2.foothold_planning.foothold_generator import LEGS, yaw
+from isaaclab_tasks.manager_based.navigation.config.go2.foothold_planning.mdp.curriculum import hit_targets
 from isaaclab_tasks.utils import load_cfg_from_registry, parse_env_cfg
 from rsl_rl.runners import OnPolicyRunner
 
@@ -48,15 +53,30 @@ def make_manifest(env):
     generator = torch.Generator(device="cpu").manual_seed(args.seed)
     yaw_offsets_deg = (torch.rand(args.episodes, generator=generator) * 30 - 15).tolist()
     scenarios = {}
-    for direction, stride, speed in product(DIRECTIONS, STRIDES, SPEEDS):
-        name = f"yaw_{direction:+d}_stride_{stride:.2f}_speed_{speed:.3f}"
-        scenarios[name] = dict(direction_deg=direction, stride_m=stride, command_speed_mps=speed)
+    if legacy:
+        for direction, stride, speed in product(DIRECTIONS, STRIDES, SPEEDS):
+            name = f"yaw_{direction:+d}_stride_{stride:.2f}_speed_{speed:.3f}"
+            scenarios[name] = dict(direction_deg=direction, stride_m=stride, command_speed_mps=speed)
+        criteria = dict(required_hits_per_leg=REQUIRED_HITS)
+    else:
+        ratio = env.cfg.schedule.promotion_hit_ratio
+        criteria = dict(promotion_hit_ratio=ratio, max_step_difference=env.cfg.max_step_difference,
+                        scheduled_advancement=True, settling_time_s=env.cfg.settling_time)
+        for direction, stride, hz in product(DIRECTIONS, (*STRIDES, 0.25), (1.5, 2.5, 3., 4.)):
+            expected, required = hit_targets(torch.tensor(hz), env.cfg.episode_length_s, ratio)
+            name = f"yaw_{direction:+d}_stride_{stride:.2f}_hz_{hz:.1f}"
+            scenarios[name] = dict(direction_deg=direction, stride_m=stride, command_speed_mps=stride * hz,
+                                   frequency_hz=hz, expected_hits_per_leg=float(expected),
+                                   required_hits_per_leg=int(required))
+    if args.smoke:
+        forward = [key for key, value in scenarios.items() if value["direction_deg"] == 0]
+        scenarios = {key: scenarios[key] for key in (forward[0], forward[-1])}
     return dict(
         protocol_version=PROTOCOL_VERSION,
         task=args.task,
         seed=args.seed,
         num_envs=env.num_envs,
-        tolerance=env.schedule.parameters()[2],
+        tolerance=env.cfg.schedule.tolerance_by_level[-1],
         policy_dt_s=env.step_dt,
         physics_dt_s=env.physics_dt,
         max_steps=env.max_episode_length,
@@ -64,7 +84,7 @@ def make_manifest(env):
         offsets=env.cfg.offsets,
         stall_timeout_s=env.cfg.stall_timeout,
         max_target_distance_m=env.cfg.max_distance,
-        required_hits_per_leg=REQUIRED_HITS,
+        **criteria,
         scenarios=scenarios,
         cases=[dict(case_id=i, reset_yaw_offset_deg=offset) for i, offset in enumerate(yaw_offsets_deg)],
     )
@@ -98,6 +118,8 @@ def run_batch(vec, policy, scenario, cases, base_quat):
     seen = torch.zeros_like(cmd.sequence[..., 0], dtype=torch.bool)
     first_hit = torch.zeros_like(seen)
     first_error = torch.zeros_like(seen, dtype=cmd.target.dtype)
+    gait = {} if legacy else {key: torch.zeros(n, device=device) for key in env.metrics.snapshot(env)}
+    required = scenario.get("required_hits_per_leg", REQUIRED_HITS)
     motion = torch.zeros(n, 5, device=device)
 
     for step in range(1, env.max_episode_length + 1):
@@ -119,9 +141,11 @@ def run_batch(vec, policy, scenario, cases, base_quat):
             first_hit[loc] |= first & hit
             first_error[loc] = torch.where(first, (point - goal)[..., :2].norm(dim=-1), first_error[loc])
             seen[loc] |= valid
-        newly_complete = alive & (completion_step == 0) & (hits >= REQUIRED_HITS).all(dim=1)
+        newly_complete = alive & (completion_step == 0) & (hits >= required).all(dim=1)
         completion_step = torch.where(newly_complete, step, completion_step)
         finished = alive & done.bool()
+        for key in gait:
+            gait[key] = torch.where(finished, env.last_gait[key], gait[key])
         for code, reason in enumerate(TERMINATIONS):
             terminal = torch.where(finished & env.reasons[reason], code, terminal)
         alive &= ~finished
@@ -135,11 +159,19 @@ def run_batch(vec, policy, scenario, cases, base_quat):
         motion[:, :4] / steps.clamp_min(1)[:, None], motion[:, 4] * env.step_dt,
     )
     measurements = [value.cpu() for value in measured]
-    for case, values in zip(cases, zip(*measurements)):
+    gait = {key: value.tolist() for key, value in gait.items()}
+    for i, (case, values) in enumerate(zip(cases, zip(*measurements))):
         duration, complete, reason, progress, tries, attempted, first_success, errors, speeds, drift = values
         error_samples = errors[attempted].tolist()
         along, speed_mae, lateral_mae, yaw_mae = speeds.tolist()
+        extra = {k: v[i] if math.isfinite(v[i]) else None for k, v in gait.items()}
+        if not legacy:
+            extra["min_hit_ratio"] = int(progress.min()) / scenario["expected_hits_per_leg"]
+            if int(duration) * env.step_dt <= env.cfg.settling_time:
+                for key in ("physical_frequency_hz", "frequency_error_hz", "waiting_ratio"):
+                    extra[key] = None
         yield dict(
+            **extra,
             **case, **scenario,
             duration_s=int(duration) * env.step_dt,
             termination=TERMINATIONS[int(reason)],
@@ -179,6 +211,14 @@ def summarize(scenario, rows, errors):
     for key in (*LEGS, "min_leg_hits", "retries", "missing_legs", "duration_s", "achieved_speed_mps",
                 "speed_mae_mps", "lateral_speed_mae_mps", "yaw_drift_mae_deg"):
         result[key] = mean(r[key] for r in rows)
+    if not legacy:
+        for key in ("physical_frequency_hz", "frequency_error_hz", "waiting_ratio", "waiting_touchdowns",
+                    "min_hit_ratio", "stance_s", "swing_s", "energy_per_m", "slip_m"):
+            samples = [r[key] for r in rows if r[key] is not None]
+            result[key] = mean(samples) if samples else None
+        result["max_step_difference"] = max(r["max_step_difference"] for r in rows)
+        result["first_error_mean_m"] = mean(errors) if errors else None
+        result["first_error_p95_m"] = sorted(errors)[math.ceil(.95 * len(errors)) - 1] if errors else None
     result["mean_abs_cross_track_drift_m"] = mean(abs(r["cross_track_drift_m"]) for r in rows)
     for reason in TERMINATIONS:
         count = sum(r["termination"] == reason for r in rows)
@@ -190,14 +230,15 @@ def summarize(scenario, rows, errors):
 def main():
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
     # Keep the paired protocol independent of interactive Play experiments.
-    cfg.scheduled_advancement = cfg.speed_dependent_spacing = False
-    cfg.max_step_difference = None
+    cfg.scheduled_advancement = not legacy
+    cfg.max_step_difference = None if legacy else 1
+    cfg.length = 64 if legacy else 80
     cfg.seed = args.seed
     cfg.schedule.level = 7
     cfg.schedule.frozen = cfg.schedule.fixed_evaluation = True
     # Keep startup resets fixed before run_batch installs the scenario command.
     cfg.travel_direction_range_deg = (0.0, 0.0)
-    cfg.travel_speed_range_mps = cfg.stride_range_m = None
+    cfg.frequency_range_hz = cfg.stride_range_m = None
     cfg.markers = False
     agent = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
     agent = handle_deprecated_rsl_rl_cfg(agent, version("rsl-rl-lib"))
