@@ -50,7 +50,7 @@ Play defaults to frozen level 7. Use `env.schedule.level=0` to inspect initial c
 ## Training contract
 
 - `foothold_env_cfg.py` defines the flat plane, Go2, sensor, resets, 20 s episodes and weights. Ground friction is 1.0 and restitution is zero. No disturbances or randomization are active.
-- `foothold_generator.py` generates 64 sets in reset heading coordinates. Each foot starts one stride beyond its nominal stance. The virtual path remains fixed in world space. Only the four active targets enter observations. Each successful foot advances alone. Finished legs hold their last target.
+- `foothold_generator.py` generates 64 sets in reset heading coordinates. Each foot starts one stride beyond its nominal stance. Training samples one travel angle uniformly from −180° to +180° relative to each robot’s reset yaw. The sampled path remains fixed in world space until that environment resets. Set `env.travel_direction_range_deg` to narrow the range or use identical endpoints for a fixed angle. Play defaults to straight ahead and the evaluator supplies its own scenario angle. Only the four active targets enter observations. Each successful foot advances alone. Finished legs hold their last target.
 - `foothold_env.py` samples contacts after each 5 ms physics step. `mdp/touchdown.py` requires two consecutive samples above 5 N or below 2 N for stance or liftoff. Liftoff during the first 0.50 s of reset settling cannot arm scoring. After liftoff, scoring uses the first confirmed contact's onset position and original target, even across a 20 ms policy boundary. A miss keeps the same target until a successful retry.
 - The actor receives body linear and angular velocity, projected gravity, relative joint positions, joint velocities, previous action, four yaw-frame XYZ targets relative to the base and commanded speed (58). The critic adds true linear velocity, confirmed contacts, world contact forces and ground friction (78). Both MLPs use normalized inputs and 512/256/128 ELU hidden layers. The 12 desired joint positions equal the asset defaults plus 0.25 rad times the action.
 - A hit requires horizontal error within tolerance. It earns 1 + 0.5 exp(−3D error² / tolerance²) once. A miss earns −0.05 with no accuracy bonus. A fall costs 5. Event terms cancel the reward manager's dt scaling. Continuous terms include speed tracking with weight 0.2 and width 0.3 m/s over a rolling 25-sample mean, slip, collision, torque, joint limits and action rate. Power is measured with zero reward weight.
@@ -58,13 +58,13 @@ Play defaults to frozen level 7. Use `env.schedule.level=0` to inspect initial c
 
 ### Curriculum
 
-Tune `Schedule` in `mdp/curriculum.py`. The nominal 1.25 Hz factor determines speed only.
+Tune `Schedule` in `mdp/curriculum.py`. Commanded speed ramps from 0.125 to 1.0 m/s across the five stride increases, then stays at 1.0 m/s while tolerance tightens.
 
 | Level | Same-leg stride | Speed | Tolerance and sigma |
 | --- | --- | --- | --- |
-| 0–5 | 10 to 20 cm in 2 cm increments | 0.125 to 0.250 m/s | 7 cm |
-| 6 | 20 cm | 0.250 m/s | 6 cm |
-| 7 | 20 cm | 0.250 m/s | 5 cm |
+| 0–5 | 10 to 20 cm in 2 cm increments | 0.125 to 1.0 m/s | 7 cm |
+| 6 | 20 cm | 1.0 m/s | 6 cm |
+| 7 | 20 cm | 1.0 m/s | 5 cm |
 
 Promote when 80 of the latest 100 eligible episodes have at least five hits on every leg. Failures count. Exclude manual resets, shortened startup episodes and old-level trials. Clear the window at promotion and apply new settings to resetting rows only. The level stays fixed throughout an episode.
 
@@ -72,7 +72,7 @@ Promote when 80 of the latest 100 eligible episodes have at least five hits on e
 
 TensorBoard groups include Placement, Motion, Frequency, Duty, Stall, Schedule, Raw and per-term rewards. Placement ratios pool events within each reset batch. Zero-attempt batches report zero success and omit undefined errors. Inspect counts alongside ratios. Frequent stalls, index spread, speed overshoot and high miss frequency deserve attention before increasing difficulty.
 
-Evaluation crosses three commanded speeds (0.125, 0.20 and 0.25 m/s), three same-leg strides (0.10, 0.15 and 0.20 m), and six travel directions (0°, ±45°, ±90° and 180°) for 54 scenarios. The travel direction is relative to the robot yaw at reset and remains fixed in world coordinates. Each target translates its foot's nominal stance along that direction. The simulator uses a 5 cm placement tolerance and the same 20 s limit in every scenario.
+Evaluation crosses three commanded speeds (0.25, 0.50 and 1.0 m/s), three same-leg strides (0.10, 0.15 and 0.20 m), and eight travel directions (0°, ±45°, ±90°, ±135° and 180°) for 72 scenarios. The travel direction is relative to the robot yaw at reset and remains fixed in world coordinates. Each target translates its foot's nominal stance along that direction. The simulator uses a 5 cm placement tolerance and the same 20 s limit in every scenario.
 
 The evaluator samples reset yaw offsets uniformly within ±15° from the supplied seed and reuses those cases in every scenario. `--episodes` sets the number of cases **per scenario**. Keep the simulator build, GPU, and batch size fixed when reproducing a run. The policy uses inference actions. Simulator floating-point repeatability can depend on the execution environment.
 
