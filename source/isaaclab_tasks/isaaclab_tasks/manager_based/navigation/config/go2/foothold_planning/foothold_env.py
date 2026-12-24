@@ -76,16 +76,20 @@ class FootholdEnv(ManagerBasedRLEnv):
         self.fallen |= self.base_count >= 2
         pos = d.body_pos_w[:, self.feet]
         pos[:, :, 2] -= cfg.radius
+        settled = c.steps >= round(cfg.settling_time / self.step_dt)
+        if c.gated:
+            # A liftoff while holding a completed goal cannot arm its successor.
+            settled = settled & ~c.waiting
         attempt, hit, accuracy, xy, z, error = self.contact.sample(
             self.forces.norm(dim=-1),
             pos,
             c.target,
-            c.index < cfg.length,
+            c.active,
             c.tol,
             cfg.force_on,
             cfg.force_off,
             cfg.confirmation,
-            settled=c.steps >= round(cfg.settling_time / self.step_dt),
+            settled=settled,
         )
         if draw_markers:
             self.marker_point = torch.where(attempt[..., None], self.contact.point, self.marker_point)

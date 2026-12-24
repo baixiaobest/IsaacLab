@@ -189,6 +189,9 @@ def summarize(scenario, rows, errors):
 
 def main():
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
+    # Keep the paired protocol independent of interactive Play experiments.
+    cfg.scheduled_advancement = cfg.speed_dependent_spacing = False
+    cfg.max_step_difference = None
     cfg.seed = args.seed
     cfg.schedule.level = 7
     cfg.schedule.frozen = cfg.schedule.fixed_evaluation = True

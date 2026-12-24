@@ -54,6 +54,10 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     travel_direction_range_deg: tuple[float, float] = (-180.0, 180.0)
     travel_speed_range_mps: tuple[float, float] | None = None
     stride_range_m: tuple[float, float] | None = None
+    scheduled_advancement: bool = False
+    speed_dependent_spacing: bool = False
+    step_frequency_hz: float = 2.5
+    max_step_difference: int | None = None
     radius: float = 0.022
     force_on: float = 5.0
     force_off: float = 2.0
@@ -99,7 +103,13 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
 @configclass
 class FootholdEnvCfg_PLAY(FootholdEnvCfg):
     travel_direction_range_deg: tuple[float, float] = (-180.0, 180.0)
-    travel_speed_range_mps: tuple[float, float] | None = (0.25, 1.0)
+    # Interactive Play only. Disable both switches, set the gap to None and
+    # restore (0.25, 1.0) for the original command distribution.
+    scheduled_advancement: bool = True
+    speed_dependent_spacing: bool = True
+    step_frequency_hz: float = 2.5
+    max_step_difference: int | None = 1
+    travel_speed_range_mps: tuple[float, float] | None = (0.25, 0.50)
     stride_range_m: tuple[float, float] | None = (0.10, 0.20)
 
     def __post_init__(self):

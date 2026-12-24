@@ -45,7 +45,23 @@ python "$PKG/scripts/evaluate.py" --task "$PLAY" --checkpoint "$CHECKPOINT" \
     --num_envs 16 --episodes 100 --seed 42 --headless --out "$LOG/$RUN/eval"
 ```
 
-Play uses frozen level 7 for placement tolerance and independently samples each robot's direction (−180° to +180° relative to reset yaw), speed (0.25–1.0 m/s), and same-leg stride (0.10–0.20 m) at reset. Each command stays fixed for the episode. Set `--seed` for repeatable sampling. Override the Play ranges with `env.travel_direction_range_deg`, `env.travel_speed_range_mps`, and `env.stride_range_m`. For example, pass `'env.travel_speed_range_mps=[0.5,0.5]'` for a fixed 0.5 m/s command. Use `null` for the speed or stride range to take that value from the curriculum level. Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot surface points, green and red mark last confirmed hits and misses, and cyan marks the travel direction.
+## Interactive Play commands
+
+Play uses level 7 tolerance and samples direction (−180° to +180° relative to reset yaw) and speed (0.25–0.50 m/s) once per episode. Set `--seed` for repeatable sampling. Tune these controls in `FootholdEnvCfg_PLAY` or pass the corresponding `env.` overrides to Play.
+
+- `step_frequency_hz=2.5` sets the per-leg command rate. With `speed_dependent_spacing=True`, same-leg spacing equals speed divided by frequency (10–20 cm). Disable it to use `stride_range_m`.
+- `scheduled_advancement=True` keeps each goal visible for at least 0.4 s from activation. A late hit can advance immediately. A miss keeps the same target. The timer starts at reset for the first target.
+- `max_step_difference=1` holds leading legs until the slowest leg catches up. A waiting foot cannot score again or accumulate stall time. Each newly active target requires a fresh liftoff.
+
+These controls limit target progression. Physical foot contacts can still occur faster. At 2.5 Hz the 20 s Play episode ends before all 64 targets per leg can be released. Training and the paired evaluator retain immediate independent advancement.
+
+To reproduce the original Play commands, append the following overrides to the Play command.
+
+```bash
+env.scheduled_advancement=false env.speed_dependent_spacing=false env.max_step_difference=null 'env.travel_speed_range_mps=[0.25,1.0]'
+```
+
+Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot surface points, green and red mark last confirmed hits and misses, and cyan marks the travel direction.
 
 ## Training contract
 
