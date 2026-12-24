@@ -1,3 +1,5 @@
+import math
+
 import torch
 
 LEGS = ("FL", "FR", "RL", "RR")
@@ -18,9 +20,11 @@ def rotate(points, angle):
     return torch.stack((c * x - s * y, s * x + c * y, z), -1)
 
 
-def generate(root, offsets, stride, length):
+def generate(root, offsets, stride, length, direction_rad=0.0):
     local = offsets.repeat(len(root), length, 1)
-    local[:, :, 0] += stride * torch.arange(1, length + 1, device=root.device).repeat_interleave(4)
+    distance = stride * torch.arange(1, length + 1, device=root.device).repeat_interleave(4)
+    local[:, :, 0] += distance * math.cos(direction_rad)
+    local[:, :, 1] += distance * math.sin(direction_rad)
     world = rotate(local, yaw(root[:, 3:7]))
     world[:, :, :2] += root[:, None, :2]
     return world.reshape(len(root), length, 4, 3)

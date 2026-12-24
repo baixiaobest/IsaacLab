@@ -22,16 +22,20 @@ class Commands:
         self.mean = zeros(1)
         self.offsets = torch.tensor(env.cfg.offsets, device=env.device)
         self.legs = torch.arange(4, device=env.device)
+        self.evaluation_command = None
         self.rows = torch.arange(n, device=env.device)[:, None]
 
     def reset(self, ids, root, curriculum):
         stride, speed, tol = curriculum.parameters()
-        self.sequence[ids] = generate(root, self.offsets, stride, self.sequence.shape[1])
+        direction_rad = 0.0
+        if self.evaluation_command is not None:
+            stride, speed, direction_rad = self.evaluation_command
+        self.sequence[ids] = generate(root, self.offsets, stride, self.sequence.shape[1], direction_rad)
         self.target[ids] = self.sequence[ids, 0]
         self.speed[ids] = speed
         self.tol[ids] = tol
         self.level[ids] = curriculum.level
-        angle = yaw(root[:, 3:7])
+        angle = yaw(root[:, 3:7]) + direction_rad
         self.direction[ids] = torch.stack((angle.cos(), angle.sin()), 1)
         for v in (self.index, self.stall, self.history, self.steps, self.mean):
             v[ids] = 0

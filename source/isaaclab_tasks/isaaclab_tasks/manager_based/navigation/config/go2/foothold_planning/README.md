@@ -72,11 +72,15 @@ Promote when 80 of the latest 100 eligible episodes have at least five hits on e
 
 TensorBoard groups include Placement, Motion, Frequency, Duty, Stall, Schedule, Raw and per-term rewards. Placement ratios pool events within each reset batch. Zero-attempt batches report zero success and omit undefined errors. Inspect counts alongside ratios. Frequent stalls, index spread, speed overshoot and high miss frequency deserve attention before increasing difficulty.
 
-Evaluation uses 5 cm advancement throughout and runs the requested episode count **per scenario**. Each batch reuses reset poses and seeds for nominal, zero action, bounded random action, FL left 5 cm, RR right 5 cm, independent XY noise up to 5 cm, mid-episode FL change at 0.5 s and speed commands of 0.15 and 0.40 m/s. The mid-episode trial moves the next target if the active target already had an attempt or pending onset. Initial poses are deterministic, so nominal repeats have little diversity.
+Evaluation crosses three commanded speeds (0.125, 0.20 and 0.25 m/s), three same-leg strides (0.10, 0.15 and 0.20 m), and six travel directions (0°, ±45°, ±90° and 180°) for 54 scenarios. The travel direction is relative to the robot yaw at reset and remains fixed in world coordinates. Each target translates its foot's nominal stance along that direction. The simulator uses a 5 cm placement tolerance and the same 20 s limit in every scenario.
 
-Read `episodes.csv` for per-trial data and `summary.json` for scenario means. First attempts are matched by leg and sequence index. Gain equals the actual displacement projected onto the requested displacement divided by the squared request length. A gain of 1 indicates full response along that direction. Missing responses remain blank or null and have separate counts. Check missing attempts, falls, retries, per-leg progress and speed before interpreting averages.
+The evaluator samples reset yaw offsets uniformly within ±15° from the supplied seed and reuses those cases in every scenario. `--episodes` sets the number of cases **per scenario**. Keep the simulator build, GPU, and batch size fixed when reproducing a run. The policy uses inference actions. Simulator floating-point repeatability can depend on the execution environment.
 
-## Validation on 2026-12-24
+- `case_manifest.json` records the scenario commands, seeded reset offsets and rollout settings. `summary.json` records its SHA-256 and protocol version for ResearchAgent comparisons.
+- `episodes.csv` records each case's termination and duration, per-foot placement, first-attempt measurements, achieved speed, speed error, lateral motion and yaw drift.
+- `summary.json` reports five-hit completion on all four legs, including completion without a fall through episode end. Fall, stall, target-too-far, sequence completion and timeout rates use all cases in a scenario. First-attempt hit rate and error use only observed first attempts. An undefined rate or error is null.
+
+## Training and legacy evaluation validation on 2026-12-24
 
 Isaac Sim 4.5, RTX 4060 Laptop GPU, local Isaac Lab and RSL-RL checkout.
 
@@ -86,7 +90,7 @@ Isaac Sim 4.5, RTX 4060 Laptop GPU, local Isaac Lab and RSL-RL checkout.
 - Two PPO iterations produced finite losses at each size. Sampled process GPU memory via nvidia-smi was 2,949 MiB at 64, 3,061 MiB at 256 and 3,171 MiB at 512. These are short-run samples. The runner printed 58 and 78 model inputs and 12 actor outputs. A 64-environment checkpoint loaded and trained for two additional iterations.
 
 - The 512-environment checkpoint above loaded for four-environment rendered play, two extra PPO iterations at 64 environments and two trials per evaluation scenario. The play check used `--headless --video --video_length 10`. Run rendering and training separately on this GPU. Overlapping a rendered run, smoke test and PPO exhausted GPU memory.
-- The initial detector counted reset bounce as attempts. A 0.20 s guard was insufficient. The final 0.50 s guard passed the standing assertion and both zero-action trials recorded zero attempts. The short-run nominal policy also made zero attempts and stalled after 4 s. The random baseline averaged 64 attempts. Response gain is undefined without paired landings. Reproduce the 18-row check with the evaluation command above using `--num_envs 2 --episodes 2 --out logs/foothold_eval/smoke_512`. The checkpoint predates the settling correction. Start a fresh run for learning experiments.
+- The initial detector counted reset bounce as attempts. A 0.20 s guard was insufficient. The final 0.50 s guard passed the standing assertion and both zero-action trials recorded zero attempts. The short-run nominal policy also made zero attempts and stalled after 4 s. The random baseline averaged 64 attempts. Response gain is undefined without paired landings. The checkpoint predates the settling correction. Start a fresh run for learning experiments.
 
 ## Future experiments
 

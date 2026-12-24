@@ -1,6 +1,6 @@
 import torch
 from isaaclab.envs import ManagerBasedRLEnv
-from .foothold_generator import leg_ids
+from .foothold_generator import leg_ids, yaw
 from .mdp.commands import Commands
 from .mdp.curriculum import Curriculum
 from .mdp.touchdown import Contacts
@@ -107,7 +107,9 @@ class FootholdEnv(ManagerBasedRLEnv):
         if self._sim_step_counter % cfg.decimation == 0:
             speed = c.sample_speed(d.root_lin_vel_w)
             if self.record:
-                self.last_speed = speed
+                # Snapshot motion before the manager resets terminated environments.
+                self.last_velocity = d.root_lin_vel_w[:, :2].clone()
+                self.last_yaw = yaw(d.root_quat_w)
             self.metrics.step(self, speed)
             classify(self)
             if draw_markers:
