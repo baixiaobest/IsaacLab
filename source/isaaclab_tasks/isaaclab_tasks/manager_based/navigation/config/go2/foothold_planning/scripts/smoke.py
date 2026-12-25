@@ -30,6 +30,7 @@ with torch.inference_mode():
         env.step(action)
         if step % 5 == 0:
             print("Standing", step, "foot forces", env.forces[0].norm(dim=-1), "cycles", env.metrics.cycles[0])
+    print("Settled base height (m)", env.robot.data.root_pos_w[:, 2].mean().item())
     feet = env.robot.data.body_pos_w[:, env.feet]
     print(
         "standing XYZ relative to origin",

@@ -66,9 +66,48 @@ Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot
 - A hit requires horizontal error within tolerance. It earns 1 + 0.5 exp(−3D error² / tolerance²) once. A miss earns −0.05 with no accuracy bonus. A fall costs 5. Event terms cancel the reward manager's dt scaling. Continuous terms include speed tracking with weight 0.2 and width 0.3 m/s over a rolling 25-sample mean, slip, collision, torque, joint limits and action rate. Power is measured with zero reward weight.
 - End reasons in priority order are physical failure (confirmed base force above 10 N or tilt above 60°), 4 s stall, active target beyond 0.8 m horizontally, all legs finished and timeout. Only timeout bootstraps.
 
+### Experiment A — stable support and controlled swings
+
+The five costs below start after 0.5 s of episode settling. Adjust the weights through `env.rewards.<term>.weight`. The first three apply during movement and standing. The last two apply only during movement.
+
+| Term | Weight | Raw cost |
+| --- | ---: | --- |
+| `insufficient_support` | −2/s | 4 with zero supporting feet, 1 with one foot, 0 otherwise |
+| `vertical_velocity` | −2/s | Squared vertical base velocity in world coordinates |
+| `base_height` | −50/s | Squared deviation from `env.target_height` (0.30 m on the flat plane) |
+| `waiting_liftoff` | −0.05/event | One per confirmed liftoff while holding a completed moving target |
+| `short_swing` | −0.2/event | Squared fractional shortfall below `env.min_swing_ratio` (0.30 of the period) |
+
+At 2.5 Hz, the minimum swing is 120 ms. A 60 ms swing costs 0.05 and a 120 ms swing costs zero. Timing starts at confirmed liftoff toward an active target and ends at confirmed touchdown. Both hits and misses count. The timer resets on command changes and episode resets. Swing speed and goal-to-hit delay are diagnostics only.
+
+Use the variables defined above to train from scratch and evaluate the two checkpoints with identical settings.
+
+```bash
+python "$TRAIN" --task "$TASK" --num_envs 512 --max_iterations 1500 --seed 42 \
+  --headless --logger tensorboard --run_name experiment_a
+
+BASE=logs/rsl_rl/FootholdPlanning/model_1499.pt
+runs=("$LOG"/*_experiment_a/model_1499.pt)
+NEW=${runs[-1]}
+CASES=4
+for label in baseline experiment_a; do
+  checkpoint=$BASE
+  if [ "$label" = experiment_a ]; then checkpoint=$NEW; fi
+  for protocol in frequency stop; do
+    n=512
+    if [ "$protocol" = stop ]; then n=96; fi
+    python "$PKG/scripts/evaluate.py" --headless --checkpoint "$checkpoint" \
+      --protocol "$protocol" --batch_scenarios --episodes "$CASES" --num_envs "$n" \
+      --seed 42 --out "logs/foothold_eval/experiment_a/${CASES}_cases/$label/$protocol"
+  done
+done
+```
+
+Start with four cases per scenario. For the full comparison rerun the evaluation loop with `CASES=100`. The optional `--batch_scenarios` flag fills unused simulation slots with the next scenario. Use the same batching mode on both sides and check the manifest hashes.
+
 ### Stop and go commands
 
-Training pre-samples two independent 10 s commands per 20 s episode. Each has a 10% probability of standing. Tune `env.command_resampling_time_s` and `env.stationary_probability`. The switch preserves physical state, elapsed time, level and cumulative moving hits. It restarts target timers, contact scoring and the speed averaging window. Play and paired evaluation keep their single moving command.
+Training pre-samples two independent 10 s commands per 20 s episode. Each has a 10% probability of standing. Tune `env.command_resampling_time_s` and `env.stationary_probability`. The switch preserves physical state, elapsed time, level and cumulative moving hits. It restarts target timers, contact scoring and the speed averaging window. Play and the default moving evaluation keep their single moving command.
 
 A stationary command sets speed to zero and holds four world-space goals. At reset the goals use the settled foot offsets. A mid-episode stop centers the nominal stance on the current base position and yaw. Feet already planted in tolerance earn the one-time completion and accuracy bonuses after settling, without lifting again. Reaching a goal never advances the stationary sequence. Stall detection pauses while fall, distance and timeout checks remain active.
 
@@ -94,6 +133,10 @@ Every leg must complete at least `ceil(0.70 × sum(segment_seconds × frequency_
 Monitor `Curriculum` for level fractions and progression, `Command` for sampled commands and `Gait` for actual cadence, cadence error, waiting contacts and step spread. The legacy `Frequency` group counts scored attempts only. Physical cadence excludes the first 0.50 s, counts all confirmed stance onsets and averages over legs. Waiting touchdowns sum over all four legs. Phase durations use complete phases only. Energy per meter uses positive net displacement along the command direction.
 
 Default evaluation crosses eight directions with strides of 10, 15, 20 and 25 cm and frequencies of 1.5, 2.5, 3 and 4 Hz. All 128 scenarios use 5 cm tolerance, a 20 s horizon, scheduled advancement and a maximum lead of one step. At 100 seeded cases per scenario a full evaluation runs 12,800 episodes. Use `--smoke --episodes 2 --num_envs 2` for two forward scenarios. Use `--protocol legacy` for the previous 72 speed/stride/direction scenarios with independent advancement, 64 targets and five hits per leg.
+
+The `stop` protocol crosses the same eight directions with three stride/frequency pairs (10 cm at 1.5 Hz, 20 cm at 2.5 Hz and 25 cm at 4 Hz). Moving completion requires 70% of the planned 10 seconds of hits on every foot. The regular training switch activates a stationary command at 10 s. Fields prefixed `transition_` cover 10–11 s and `standing_` cover 11–20 s. Standing success requires surviving until timeout, mean horizontal speed below 0.05 m/s, airborne time below 1% and four-foot support above 90% during steady standing. Report reach rate, standing success among cases that reached the stop, and overall success requiring both moving completion and standing success.
+
+Moving metrics exclude initial settling. Physical swing time covers all complete swings. Scored swing duration, period fraction, short-swing rate and speed cover only eligible attempts. Mean swing speed averages airborne foot samples and peak speed is the largest sample per episode. Goal-to-hit timing includes retries and starts at target activation. Diagonal and lateral support fractions use only two-foot support time. Simultaneous releases count once. Post-release rates measure flight or three distinct liftoffs over the next 100 ms, excluding windows interrupted by a reset or command switch.
 
 The evaluator samples reset yaw offsets uniformly within ±15° from the supplied seed and reuses those cases in every scenario. `--episodes` sets the number of cases **per scenario**. Keep the simulator build, GPU, and batch size fixed when reproducing a run. The policy uses inference actions. Simulator floating-point repeatability can depend on the execution environment.
 

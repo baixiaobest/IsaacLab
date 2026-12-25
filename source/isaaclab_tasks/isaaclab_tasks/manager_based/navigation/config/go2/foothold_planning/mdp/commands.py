@@ -28,6 +28,12 @@ class Commands:
         # index counts successes. While waiting, display the previous (completed) goal.
         self.waiting = torch.zeros_like(self.index, dtype=torch.bool)
         self.age = torch.zeros_like(self.index)
+        self.swing_ticks = zeros(4).long()
+        self.swing_speed_sum = zeros(4)
+        self.swing_peak = zeros(4)
+        self.goal_ticks = zeros(4)
+        self.release_history = zeros(max(1, round(.1 / self.physics_dt))).bool()
+        self.stop_evaluation = False
         self.target = zeros(4, 3)
         self.level = zeros(1).long()
         self.speed = zeros(1)
@@ -77,6 +83,12 @@ class Commands:
             self.tol[ids] = curriculum.cfg.tolerance_by_level[-1]
         for segment in range(self.plan.shape[1]):
             if self.evaluation_command is not None:
+                if self.stop_evaluation and segment:
+                    self.plan[ids, segment] = 0
+                    continue
+                if isinstance(self.evaluation_command, torch.Tensor):
+                    self.plan[ids, segment] = self.evaluation_command[ids]
+                    continue
                 stride, speed, angle = self.evaluation_command
                 self.plan[ids, segment] = root.new_tensor([stride, speed / stride, angle])
                 continue
@@ -103,6 +115,8 @@ class Commands:
         self.frequency[ids] = frequency
         self.stationary[ids] = frequency == 0
         self.placed[ids] = False
+        for state in (self.swing_ticks, self.swing_speed_sum, self.swing_peak, self.goal_ticks, self.release_history):
+            state[ids] = 0
         self.stride[ids] = stride
         self.speed[ids] = frequency * stride
         if self.timed:
@@ -134,6 +148,7 @@ class Commands:
         self.index += hit
         self.stall = torch.where(hit | self.stationary, 0.0, self.stall + dt)
         displayed = self.index
+        release = hit & (self.index < self.sequence.shape[1])
         if self.gated:
             self.age += 1
             self.waiting |= hit
@@ -146,6 +161,7 @@ class Commands:
             self.waiting &= ~release
             displayed = self.index - self.waiting.long()
         self.target = self.sequence[self.rows, displayed.clamp_max(self.sequence.shape[1] - 1), self.legs]
+        return release
 
     def sample_speed(self, vel):
         value = (vel[:, :2] * self.direction).sum(1, keepdim=True)
@@ -159,7 +175,7 @@ class Commands:
 def switch_commands(env, env_ids):
     """Interval event runs after reward/reset and before the next observation."""
     c = env.cmd
-    if not c.segment_steps or c.evaluation_command is not None:
+    if not c.segment_steps or (c.evaluation_command is not None and not c.stop_evaluation):
         return
     segment = c.steps[:, 0] // c.segment_steps
     due = (c.segment_age[:, 0] == c.segment_steps) & (segment < c.plan.shape[1])

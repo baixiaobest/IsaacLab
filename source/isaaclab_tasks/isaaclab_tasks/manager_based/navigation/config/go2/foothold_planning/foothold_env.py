@@ -6,7 +6,7 @@ from .mdp.curriculum import Curriculum
 from .mdp.touchdown import Contacts
 from .mdp.terminations import classify
 from .mdp.metrics import Metrics
-from .mdp.rewards import stationary_contact
+from .mdp.rewards import gait_costs, stationary_contact
 
 
 class FootholdEnv(ManagerBasedRLEnv):
@@ -27,8 +27,12 @@ class FootholdEnv(ManagerBasedRLEnv):
         self.base_count = torch.zeros_like(self.episode_length_buf)
         self.fallen = self.base_count.bool()
         self.forces = torch.zeros_like(self.cmd.target)
-        self.events = {k: torch.zeros(self.num_envs, device=self.device) for k in ("completion", "accuracy", "miss", "liftoff")}
-        self.rates = {k: torch.zeros_like(self.events["miss"]) for k in ("power", "torque", "slip", "collision", "hold")}
+        if self.cfg.min_swing_ratio <= 0:
+            raise ValueError("min_swing_ratio must be positive")
+        events = ("completion", "accuracy", "miss", "liftoff", "waiting_liftoff", "short_swing")
+        self.events = {k: torch.zeros(self.num_envs, device=self.device) for k in events}
+        rates = ("power", "torque", "slip", "collision", "hold", "insufficient_support", "vertical_velocity", "base_height")
+        self.rates = {k: torch.zeros_like(self.events["miss"]) for k in rates}
         self.metrics = Metrics(self)
         self.display = None
         self.marker_point = torch.zeros_like(self.cmd.target)
@@ -93,7 +97,7 @@ class FootholdEnv(ManagerBasedRLEnv):
             cfg.confirmation,
             settled=settled,
         )
-        if c.probability:
+        if c.probability or c.stop_evaluation:
             stationary_contact(self, pos, was_stance)
         if draw_markers:
             self.marker_point = torch.where(attempt[..., None], self.contact.point, self.marker_point)
@@ -103,15 +107,17 @@ class FootholdEnv(ManagerBasedRLEnv):
         self.events["completion"] += hit.sum(1)
         self.events["accuracy"] += accuracy.sum(1)
         self.events["miss"] += (attempt & ~hit).sum(1)
-        vel = d.body_lin_vel_w[:, self.feet, :2]
-        slip = (vel.norm(dim=-1) * self.contact.stance).sum(1)
+        vel = d.body_lin_vel_w[:, self.feet]
+        gait_costs(self, was_stance, attempt, hit, vel)
+        slip = (vel[..., :2].norm(dim=-1) * self.contact.stance).sum(1)
         power = (d.applied_torque * d.joint_vel).abs().sum(1)
         self.rates["power"] += power
         self.rates["slip"] += slip
         self.rates["torque"] += d.applied_torque.square().sum(1)
         self.rates["collision"] += (force[:, self.forbidden].norm(dim=-1) > 10).sum(1)
         self.metrics.sample(self, attempt, xy, z, error, slip, power, was_stance)
-        c.advance(hit, self.physics_dt)
+        release = c.advance(hit, self.physics_dt)
+        self.metrics.gait.release(c, release)
         self.metrics.track_spread(c.index)
         if self._sim_step_counter % cfg.decimation == 0:
             speed = c.sample_speed(d.root_lin_vel_w)
@@ -120,8 +126,6 @@ class FootholdEnv(ManagerBasedRLEnv):
                 self.last_velocity = d.root_lin_vel_w[:, :2].clone()
                 self.last_yaw = yaw(d.root_quat_w)
             self.metrics.step(self, speed)
-            if self.record:
-                self.last_gait = self.metrics.snapshot(self)
             classify(self)
             if draw_markers:
                 if self.display is None:

@@ -59,6 +59,8 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     scheduled_advancement: bool = True
     frequency_range_hz: tuple[float, float] | None = None
     max_step_difference: int | None = 1
+    target_height: float = 0.30
+    min_swing_ratio: float = 0.30
     radius: float = 0.022
     force_on: float = 5.0
     force_off: float = 2.0
@@ -77,11 +79,13 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     rewards = {
         **{
             k: RewardTermCfg(func=rew.event, weight=w, params={"key": k})
-            for k, w in dict(completion=1.0, accuracy=0.5, miss=-0.05, liftoff=-0.2).items()
+            for k, w in dict(completion=1.0, accuracy=0.5, miss=-0.05, liftoff=-0.2,
+                             waiting_liftoff=-0.05, short_swing=-0.2).items()
         },
         **{
             k: RewardTermCfg(func=rew.rate, weight=w, params={"key": k})
-            for k, w in dict(slip=-0.1, collision=-1.0, torque=-0.0002, power=0.0, hold=5.0).items()
+            for k, w in dict(slip=-0.1, collision=-1.0, torque=-0.0002, power=0.0, hold=5.0,
+                             insufficient_support=-2.0, vertical_velocity=-2.0, base_height=-50.0).items()
         },
         "speed": RewardTermCfg(func=rew.speed, weight=0.2),
         "still": RewardTermCfg(func=rew.still, weight=2.0),
@@ -101,6 +105,9 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = 4
         self.sim.physics_material = self.scene.terrain.physics_material
         self.episode_length_s = 20.0
+        self.configure_switch()
+
+    def configure_switch(self):
         if self.command_resampling_time_s is not None:
             # Use integer policy ticks per row, independent of staggered episode resets.
             self.events["switch_commands"] = EventTermCfg(

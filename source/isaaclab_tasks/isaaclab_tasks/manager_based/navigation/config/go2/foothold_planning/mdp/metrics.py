@@ -1,6 +1,7 @@
 """Physics integrals and statistics for completed rows only."""
 
 from .curriculum import required_hits
+from .gait import Gait
 import torch
 from ..foothold_generator import LEGS
 
@@ -8,6 +9,7 @@ from ..foothold_generator import LEGS
 class Metrics:
     def __init__(self, env):
         n = env.num_envs
+        self.gait = Gait(env)
         self.values = {
             k: torch.zeros(n, device=env.device)
             for k in ("xy", "z", "error", "fixed", "slip", "energy", "spread", "travel", "sse")
@@ -86,7 +88,24 @@ class Metrics:
     def finish(self, env, ids):
         result = {}
         if not env.manual:
-            result = self.summary(env, ids)
+            gait = self.gait.snapshot(ids)
+            if getattr(env, "record", False):
+                # Capture the first episode only, even if a stalled row resets many times.
+                take = ~env.captured[ids]
+                for name, values in {**self.snapshot(env, ids), **gait}.items():
+                    target = env.last_gait[name]
+                    target[ids] = torch.where(take, values, target[ids])
+                env.captured[ids] = True
+            else:
+                result = self.summary(env, ids)
+                # Filter undefined ratios in one transfer, avoiding a GPU sync for each metric.
+                averages = torch.stack(list(gait.values())).nanmean(dim=1)
+                valid = torch.isfinite(averages).tolist()
+                for key, value, defined in zip(gait, averages, valid):
+                    if defined:
+                        prefix = "Stationary/" if key.startswith(("transition_", "standing_")) else "Gait/"
+                        result[prefix + key] = value
+        self.gait.reset(ids)
         for x in (*self.values.values(), self.stance, self.cycles, self.errors, self.contacts, self.phase_ticks, self.phase_known):
             x[ids] = 0
         return result
