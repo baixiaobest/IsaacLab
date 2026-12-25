@@ -53,11 +53,11 @@ class RewardsCfg:
     # Placement events. Moving and stationary hits share completion and accuracy.
     completion = RewardTermCfg(func=rew.event, weight=1.0, params={"key": "completion"})
     accuracy = RewardTermCfg(func=rew.event, weight=0.5, params={"key": "accuracy"})
-    miss = RewardTermCfg(func=rew.event, weight=-0.05, params={"key": "miss"})
+    miss = RewardTermCfg(func=rew.event, weight=-0.15, params={"key": "miss"})
 
     # Leaving a planted standing foot, tapping while waiting, and rushing a swing.
     liftoff = RewardTermCfg(func=rew.event, weight=-0.2, params={"key": "liftoff"})
-    waiting_liftoff = RewardTermCfg(func=rew.event, weight=-0.05, params={"key": "waiting_liftoff"})
+    waiting_liftoff = RewardTermCfg(func=rew.event, weight=-0.20, params={"key": "waiting_liftoff"})
     short_swing = RewardTermCfg(func=rew.event, weight=-0.2, params={"key": "short_swing"})
 
     # Contact and actuator rates sampled at every physics tick.
