@@ -1,5 +1,7 @@
 import torch
 
+from .rewards import accuracy
+
 
 class Contacts:
     """Hysteretic stance detection. Only a confirmed liftoff arms scoring."""
@@ -30,4 +32,4 @@ class Contacts:
         xy = delta[:, :, :2].norm(dim=-1)
         error = delta.norm(dim=-1)
         hit = attempt & (xy <= tol)
-        return attempt, hit, hit * torch.exp(-(error / tol).square()), xy, delta[:, :, 2].abs(), error
+        return attempt, hit, accuracy(hit, error, tol), xy, delta[:, :, 2].abs(), error

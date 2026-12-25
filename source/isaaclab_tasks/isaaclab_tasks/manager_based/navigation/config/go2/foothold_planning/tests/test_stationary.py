@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import torch
 
-from foothold_planning.mdp import rewards
+from foothold_planning.mdp import rewards, tracking
 from foothold_planning.mdp.commands import Commands, switch_commands
 from foothold_planning.mdp.curriculum import Curriculum, Schedule, required_hits
 from foothold_planning.mdp.touchdown import Contacts
@@ -70,18 +70,24 @@ def test_stationary_placement_and_liftoff_are_one_shot():
     pos = c.target.clone()
     env.contact.stance.fill_(True)
     stance = env.contact.stance
-    rewards.stationary_contact(env, pos, stance)
+
+    def sample(previous):
+        settled = c.steps >= round(env.cfg.settling_time / env.step_dt)
+        placement = tracking.track_placement(env, pos, previous, settled)
+        rewards.accumulate_standing(env, placement)
+
+    sample(stance)
     assert not c.placed.any()
     c.steps.fill_(25)
     for _ in range(2):
-        rewards.stationary_contact(env, pos, stance)
+        sample(stance)
     assert (env.events["completion"] == 4).all() and (env.events["accuracy"] == 4).all()
     assert (env.rates["hold"] == 3).all()
     stance[:, 0] = False
-    rewards.stationary_contact(env, pos, torch.ones_like(stance))
-    rewards.stationary_contact(env, pos, stance)
+    sample(torch.ones_like(stance))
+    sample(stance)
     stance.fill_(True)
-    rewards.stationary_contact(env, pos, stance)
+    sample(stance)
     assert (env.events["liftoff"] == 1).all() and (env.events["completion"] == 4).all()
     c.advance(c.active, 5.)
     assert not c.index.any() and not c.stall.any()

@@ -47,6 +47,41 @@ class Privileged(ObservationGroupCfg):
 
 
 @configclass
+class RewardsCfg:
+    """Weights in manager summation order. Events pay once, rates pay per second."""
+
+    # Placement events. Moving and stationary hits share completion and accuracy.
+    completion = RewardTermCfg(func=rew.event, weight=1.0, params={"key": "completion"})
+    accuracy = RewardTermCfg(func=rew.event, weight=0.5, params={"key": "accuracy"})
+    miss = RewardTermCfg(func=rew.event, weight=-0.05, params={"key": "miss"})
+
+    # Leaving a planted standing foot, tapping while waiting, and rushing a swing.
+    liftoff = RewardTermCfg(func=rew.event, weight=-0.2, params={"key": "liftoff"})
+    waiting_liftoff = RewardTermCfg(func=rew.event, weight=-0.05, params={"key": "waiting_liftoff"})
+    short_swing = RewardTermCfg(func=rew.event, weight=-0.2, params={"key": "short_swing"})
+
+    # Contact and actuator rates sampled at every physics tick.
+    slip = RewardTermCfg(func=rew.rate, weight=-0.1, params={"key": "slip"})
+    collision = RewardTermCfg(func=rew.rate, weight=-1.0, params={"key": "collision"})
+    torque = RewardTermCfg(func=rew.rate, weight=-0.0002, params={"key": "torque"})
+    power = RewardTermCfg(func=rew.rate, weight=0.0, params={"key": "power"})
+
+    # Standing foot placement and shared body stability.
+    hold = RewardTermCfg(func=rew.rate, weight=5.0, params={"key": "hold"})
+    insufficient_support = RewardTermCfg(func=rew.rate, weight=-2.0, params={"key": "insufficient_support"})
+    vertical_velocity = RewardTermCfg(func=rew.rate, weight=-2.0, params={"key": "vertical_velocity"})
+    base_height = RewardTermCfg(func=rew.rate, weight=-50.0, params={"key": "base_height"})
+
+    # Policy-step tracking, termination and regularization.
+    speed = RewardTermCfg(func=rew.speed, weight=0.2)
+    still = RewardTermCfg(func=rew.still, weight=2.0)
+    stable = RewardTermCfg(func=rew.stable, weight=1.0)
+    fall = RewardTermCfg(func=rew.fall, weight=-5.0)
+    limits = RewardTermCfg(func=mdp.joint_pos_limits, weight=-10.0)
+    smooth = RewardTermCfg(func=mdp.action_rate_l2, weight=-0.01)
+
+
+@configclass
 class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     scene = Scene(num_envs=512, env_spacing=3.0)
     schedule = Schedule()
@@ -76,24 +111,7 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     }
     commands = {}
     curriculum = {}
-    rewards = {
-        **{
-            k: RewardTermCfg(func=rew.event, weight=w, params={"key": k})
-            for k, w in dict(completion=1.0, accuracy=0.5, miss=-0.05, liftoff=-0.2,
-                             waiting_liftoff=-0.05, short_swing=-0.2).items()
-        },
-        **{
-            k: RewardTermCfg(func=rew.rate, weight=w, params={"key": k})
-            for k, w in dict(slip=-0.1, collision=-1.0, torque=-0.0002, power=0.0, hold=5.0,
-                             insufficient_support=-2.0, vertical_velocity=-2.0, base_height=-50.0).items()
-        },
-        "speed": RewardTermCfg(func=rew.speed, weight=0.2),
-        "still": RewardTermCfg(func=rew.still, weight=2.0),
-        "stable": RewardTermCfg(func=rew.stable, weight=1.0),
-        "fall": RewardTermCfg(func=rew.fall, weight=-5.0),
-        "limits": RewardTermCfg(func=mdp.joint_pos_limits, weight=-10.0),
-        "smooth": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.01),
-    }
+    rewards = RewardsCfg()
     terminations = {
         k: TerminationTermCfg(func=terminations.reason, params={"key": k}, time_out=k == "timeout")
         for k in ("fall", "stall", "far", "success", "timeout")

@@ -5,7 +5,8 @@ import torch
 
 from foothold_planning.mdp.commands import switch_commands
 from foothold_planning.mdp.gait import Gait
-from foothold_planning.mdp.rewards import event, gait_costs, rate
+from foothold_planning.mdp.rewards import accumulate_gait, event, rate
+from foothold_planning.mdp.tracking import clear_landed_swings, track_gait
 from test_stationary import make_env
 
 
@@ -31,7 +32,11 @@ def tick(env, stance, attempt=False, hit=False, release=False):
     landed = ~old & env.contact.stance
     vel = torch.zeros_like(env.cmd.target)
     vel[..., 0] = 2
-    gait_costs(env, old, landed & attempt, landed & hit, vel)
+    settled = env.cmd.steps >= round(env.cfg.settling_time / env.step_dt)
+    sample = track_gait(env, old, landed & attempt, vel, settled)
+    accumulate_gait(env, sample)
+    env.metrics.gait.sample(env, sample, old, landed & hit)
+    clear_landed_swings(env.cmd, env.contact.stance)
     env.metrics.gait.release(env.cmd, torch.full_like(landed, release))
 
 

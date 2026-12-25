@@ -6,7 +6,7 @@ from .mdp.curriculum import Curriculum
 from .mdp.touchdown import Contacts
 from .mdp.terminations import classify
 from .mdp.metrics import Metrics
-from .mdp.rewards import gait_costs, stationary_contact
+from .mdp import rewards, tracking
 
 
 class FootholdEnv(ManagerBasedRLEnv):
@@ -82,9 +82,10 @@ class FootholdEnv(ManagerBasedRLEnv):
         pos = d.body_pos_w[:, self.feet]
         pos[:, :, 2] -= cfg.radius
         settled = c.steps >= round(cfg.settling_time / self.step_dt)
+        can_arm = settled
         if c.gated:
             # A liftoff while holding a completed goal cannot arm its successor.
-            settled = settled & ~c.waiting
+            can_arm = settled & ~c.waiting
         was_stance = self.contact.stance.clone()
         attempt, hit, accuracy, xy, z, error = self.contact.sample(
             self.forces.norm(dim=-1),
@@ -95,26 +96,22 @@ class FootholdEnv(ManagerBasedRLEnv):
             cfg.force_on,
             cfg.force_off,
             cfg.confirmation,
-            settled=settled,
+            settled=can_arm,
         )
         if c.probability or c.stop_evaluation:
-            stationary_contact(self, pos, was_stance)
+            placement = tracking.track_placement(self, pos, was_stance, settled)
+            rewards.accumulate_standing(self, placement)
         if draw_markers:
             self.marker_point = torch.where(attempt[..., None], self.contact.point, self.marker_point)
             self.marker_kind = torch.where(attempt, 6 - hit.long(), self.marker_kind)
         if self.record:
             self.trace.append((attempt, hit, c.index.clone(), self.contact.point, self.contact.goal))
-        self.events["completion"] += hit.sum(1)
-        self.events["accuracy"] += accuracy.sum(1)
-        self.events["miss"] += (attempt & ~hit).sum(1)
         vel = d.body_lin_vel_w[:, self.feet]
-        gait_costs(self, was_stance, attempt, hit, vel)
-        slip = (vel[..., :2].norm(dim=-1) * self.contact.stance).sum(1)
-        power = (d.applied_torque * d.joint_vel).abs().sum(1)
-        self.rates["power"] += power
-        self.rates["slip"] += slip
-        self.rates["torque"] += d.applied_torque.square().sum(1)
-        self.rates["collision"] += (force[:, self.forbidden].norm(dim=-1) > 10).sum(1)
+        gait = tracking.track_gait(self, was_stance, attempt, vel, settled)
+        rewards.accumulate_gait(self, gait)
+        slip, power = rewards.accumulate_contact(self, attempt, hit, accuracy, vel, force)
+        self.metrics.gait.sample(self, gait, was_stance, hit)
+        tracking.clear_landed_swings(c, self.contact.stance)
         self.metrics.sample(self, attempt, xy, z, error, slip, power, was_stance)
         release = c.advance(hit, self.physics_dt)
         self.metrics.gait.release(c, release)

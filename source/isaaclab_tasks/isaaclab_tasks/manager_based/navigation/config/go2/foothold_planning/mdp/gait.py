@@ -22,7 +22,8 @@ class Gait:
         self.lift_age[ids] = self.window
         self.air_age[ids] = self.window
 
-    def sample(self, env, settled, support, height, vz2, lift, was_stance, waiting_lifts, scored, ratio, hit):
+    def sample(self, env, sample, was_stance, hit):
+        settled, support, height, vz2, lift, waiting_lifts, scored, ratio = sample
         c = env.cmd
         stance = env.contact.stance
         moving = settled & ~c.stationary
