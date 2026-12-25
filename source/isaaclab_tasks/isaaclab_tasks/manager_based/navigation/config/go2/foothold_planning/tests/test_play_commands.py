@@ -46,6 +46,16 @@ def test_period_and_late_hit():
     assert not c.index[1].any() and not c.age[1].any()
 
 
+def test_two_step_lead_allows_one_more_target_then_waits_for_lagging_leg():
+    c = commands(gap=2)
+    for _ in range(160):  # Two periods at 2.5 Hz.
+        tick(c, (1, 1, 0, 1))
+    assert c.index[0].tolist() == [2, 2, 0, 2]
+    assert c.waiting[0].tolist() == [True, True, False, True]
+    tick(c, (0, 0, 1, 0))
+    assert c.active.all()
+
+
 def test_gap_and_finish():
     c = commands(timed=False)
     for _ in range(4):

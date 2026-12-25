@@ -53,7 +53,7 @@ Play uses 5 cm tolerance, direction from −180° to +180° relative to reset ya
 'env.frequency_range_hz=[2.5,2.5]' 'env.stride_range_m=[0.20,0.20]' 'env.travel_direction_range_deg=[0,0]'
 ```
 
-Training and Play release the next target after a hit when at least one period has passed since activation and the leg can advance without exceeding the one-step lead. Waiting feet keep their completed targets, pause the stall timer and cannot earn additional rewards. A fresh liftoff is required to score the next target. Physical contacts can still occur faster than the command rate.
+Training and Play release the next target after a hit when at least one period has passed since activation and the leg can advance without exceeding the two-step lead. Waiting feet keep their completed targets, pause the stall timer and cannot earn additional rewards. A fresh liftoff is required to score the next target. Physical contacts can still occur faster than the command rate.
 
 Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot surface points, green and red mark last confirmed hits and misses, and cyan marks the travel direction.
 
@@ -66,7 +66,7 @@ Orange, blue, purple and yellow show FL, FR, RL and RR targets. White shows foot
 - A hit requires horizontal error within tolerance. It earns 1 + 0.5 exp(−3D error² / tolerance²) once. A miss earns −0.15 with no accuracy bonus. A fall costs 5. Event terms cancel the reward manager's dt scaling. Continuous terms include speed tracking with weight 0.2 and width 0.3 m/s over a rolling 25-sample mean, slip, collision, torque, joint limits and action rate. Power is measured with zero reward weight.
 - End reasons in priority order are physical failure (confirmed base force above 10 N or tilt above 60°), 4 s stall, active target beyond 0.8 m horizontally, all legs finished and timeout. Only timeout bootstraps.
 
-### Experiment A — stable support and controlled swings
+### Support, height and swing timing
 
 The five costs below start after 0.5 s of episode settling. Adjust the weights through `env.rewards.<term>.weight`. The first three apply during movement and standing. The last two apply only during movement.
 
@@ -74,31 +74,42 @@ The five costs below start after 0.5 s of episode settling. Adjust the weights t
 | --- | ---: | --- |
 | `insufficient_support` | −2/s | 4 with zero supporting feet, 1 with one foot, 0 otherwise |
 | `vertical_velocity` | −2/s | Squared vertical base velocity in world coordinates |
-| `base_height` | −50/s | Squared deviation from `env.target_height` (0.30 m on the flat plane) |
+| `base_height` | −100/s | Squared deviation from `env.target_height` (0.30 m on the flat plane) |
 | `waiting_liftoff` | −0.20/event | One per confirmed liftoff while holding a completed moving target |
 | `short_swing` | −0.2/event | Squared fractional shortfall below `env.min_swing_ratio` (0.30 of the period) |
 
 At 2.5 Hz, the minimum swing is 120 ms. A 60 ms swing costs 0.05 and a 120 ms swing costs zero. Timing starts at confirmed liftoff toward an active target and ends at confirmed touchdown. Both hits and misses count. The timer resets on command changes and episode resets. Swing speed and goal-to-hit delay are diagnostics only.
 
+### Experiment B1 — torso posture
+
+B1 increases the base height penalty from −50/s to −100/s and adds two costs at every policy step, including reset settling. Both apply during movement and standing. The height term retains its 0.5 s settling delay.
+
+| Term | Weight | Raw cost |
+| --- | ---: | --- |
+| `foothold_orientation_l2` | −5/s | Squared sine of torso tilt relative to the horizontal foothold plane |
+| `ang_vel_xy_l2` | −0.05/s | Sum of squared body-frame roll and pitch rates, excluding yaw |
+
+All footholds currently lie on the ground plane at z = 0. For sloped terrain, use the local foothold plane as the reference for both orientation and height.
+
 Use the variables defined above to train from scratch and evaluate the two checkpoints with identical settings.
 
 ```bash
 python "$TRAIN" --task "$TASK" --num_envs 512 --max_iterations 1500 --seed 42 \
-  --headless --logger tensorboard --run_name experiment_a
+  --headless --logger tensorboard --run_name experiment_b1
 
 BASE=logs/rsl_rl/FootholdPlanning/model_1499.pt
-runs=("$LOG"/*_experiment_a/model_1499.pt)
+runs=("$LOG"/*_experiment_b1/model_1499.pt)
 NEW=${runs[-1]}
 CASES=4
-for label in baseline experiment_a; do
+for label in baseline experiment_b1; do
   checkpoint=$BASE
-  if [ "$label" = experiment_a ]; then checkpoint=$NEW; fi
+  if [ "$label" = experiment_b1 ]; then checkpoint=$NEW; fi
   for protocol in frequency stop; do
     n=512
     if [ "$protocol" = stop ]; then n=96; fi
     python "$PKG/scripts/evaluate.py" --headless --checkpoint "$checkpoint" \
       --protocol "$protocol" --batch_scenarios --episodes "$CASES" --num_envs "$n" \
-      --seed 42 --out "logs/foothold_eval/experiment_a/${CASES}_cases/$label/$protocol"
+      --seed 42 --out "logs/foothold_eval/experiment_b1/${CASES}_cases/$label/$protocol"
   done
 done
 ```
@@ -132,7 +143,7 @@ Every leg must complete at least `ceil(0.70 × sum(segment_seconds × frequency_
 
 Monitor `Curriculum` for level fractions and progression, `Command` for sampled commands and `Gait` for actual cadence, cadence error, waiting contacts and step spread. The legacy `Frequency` group counts scored attempts only. Physical cadence excludes the first 0.50 s, counts all confirmed stance onsets and averages over legs. Waiting touchdowns sum over all four legs. Phase durations use complete phases only. Energy per meter uses positive net displacement along the command direction.
 
-Default evaluation crosses eight directions with strides of 10, 15, 20 and 25 cm and frequencies of 1.5, 2.5, 3 and 4 Hz. All 128 scenarios use 5 cm tolerance, a 20 s horizon, scheduled advancement and a maximum lead of one step. At 100 seeded cases per scenario a full evaluation runs 12,800 episodes. Use `--smoke --episodes 2 --num_envs 2` for two forward scenarios. Use `--protocol legacy` for the previous 72 speed/stride/direction scenarios with independent advancement, 64 targets and five hits per leg.
+Default evaluation crosses eight directions with strides of 10, 15, 20 and 25 cm and frequencies of 1.5, 2.5, 3 and 4 Hz. All 128 scenarios use 5 cm tolerance, a 20 s horizon, scheduled advancement and a maximum lead of two steps. At 100 seeded cases per scenario a full evaluation runs 12,800 episodes. Use `--smoke --episodes 2 --num_envs 2` for two forward scenarios. Use `--protocol legacy` for the previous 72 speed/stride/direction scenarios with independent advancement, 64 targets and five hits per leg.
 
 The `stop` protocol crosses the same eight directions with three stride/frequency pairs (10 cm at 1.5 Hz, 20 cm at 2.5 Hz and 25 cm at 4 Hz). Moving completion requires 70% of the planned 10 seconds of hits on every foot. The regular training switch activates a stationary command at 10 s. Fields prefixed `transition_` cover 10–11 s and `standing_` cover 11–20 s. Standing success requires surviving until timeout, mean horizontal speed below 0.05 m/s, airborne time below 1% and four-foot support above 90% during steady standing. Report reach rate, standing success among cases that reached the stop, and overall success requiring both moving completion and standing success.
 

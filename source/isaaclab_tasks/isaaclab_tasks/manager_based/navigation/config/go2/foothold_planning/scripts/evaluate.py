@@ -276,7 +276,8 @@ def main():
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
     # Keep the paired protocol independent of interactive Play experiments.
     cfg.scheduled_advancement = not legacy
-    cfg.max_step_difference = None if legacy else 1
+    if legacy:
+        cfg.max_step_difference = None
     cfg.length = 64 if legacy else 80
     cfg.seed = args.seed
     cfg.schedule.level = 7

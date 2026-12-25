@@ -65,6 +65,22 @@ with torch.inference_mode():
         env.step(action)
         assert c.steps.eq(c.segment_steps).all() and not c.segment_age.any()
         assert c.speed[0].item() == 0.25 and not c.speed[1:].any()
+        # Check the configured posture costs with moving and standing rows in the same batch.
+        env.step(action.uniform_(-0.5, 0.5))
+        action.zero_()
+        data = env.robot.data
+        orientation = env.reward_manager.get_term_cfg("foothold_orientation_l2")
+        angular = env.reward_manager.get_term_cfg("ang_vel_xy_l2")
+        assert env.reward_manager.get_term_cfg("base_height").weight == -100.0
+        torch.testing.assert_close(
+            orientation.weight * orientation.func(env, **orientation.params),
+            -5.0 * data.projected_gravity_b[:, :2].square().sum(1),
+        )
+        torch.testing.assert_close(
+            angular.weight * angular.func(env, **angular.params),
+            -0.05 * data.root_ang_vel_b[:, :2].square().sum(1),
+        )
+        print("PASS moving and stationary posture costs")
         print("PASS stationary hold and command switch", c.segment_steps)
     # Exercise completion and timeout in the same reset batch.
     c.index[0] = cfg.length
@@ -91,7 +107,8 @@ with torch.inference_mode():
         obs, r, d, t, _ = env.step(action.uniform_(-1, 1))
         assert not (d & t).any()
         assert all(torch.isfinite(x).all() for x in (*obs.values(), action, r, c.target, c.history))
-        assert ((c.index.amax(1) - c.index.amin(1)) <= 1).all()
+        if cfg.max_step_difference is not None:
+            assert ((c.index.amax(1) - c.index.amin(1)) <= cfg.max_step_difference).all()
         torch.testing.assert_close(c.speed, c.stride * c.frequency)
         assert ((c.index >= 0) & (c.index <= cfg.length)).all()
     print("PASS", args.steps, "steps, peak torch MiB", torch.cuda.max_memory_allocated() / 2**20)

@@ -70,7 +70,12 @@ class RewardsCfg:
     hold = RewardTermCfg(func=rew.rate, weight=5.0, params={"key": "hold"})
     insufficient_support = RewardTermCfg(func=rew.rate, weight=-2.0, params={"key": "insufficient_support"})
     vertical_velocity = RewardTermCfg(func=rew.rate, weight=-2.0, params={"key": "vertical_velocity"})
-    base_height = RewardTermCfg(func=rew.rate, weight=-50.0, params={"key": "base_height"})
+    base_height = RewardTermCfg(func=rew.rate, weight=-100.0, params={"key": "base_height"})
+
+    # Both command modes use the horizontal ground plane as the foothold reference.
+    # On slopes, orientation and height will need the local plane normal and elevation.
+    foothold_orientation_l2 = RewardTermCfg(func=mdp.flat_orientation_l2, weight=-5.0)
+    ang_vel_xy_l2 = RewardTermCfg(func=mdp.ang_vel_xy_l2, weight=-0.05)
 
     # Policy-step tracking, termination and regularization.
     speed = RewardTermCfg(func=rew.speed, weight=0.2)
@@ -95,7 +100,7 @@ class FootholdEnvCfg(ManagerBasedRLEnvCfg):
     stride_range_m: tuple[float, float] | None = None
     scheduled_advancement: bool = True
     frequency_range_hz: tuple[float, float] | None = None
-    max_step_difference: int | None = 1
+    max_step_difference: int | None = 2
     target_height: float = 0.30
     min_swing_ratio: float = 0.30
     radius: float = 0.022
