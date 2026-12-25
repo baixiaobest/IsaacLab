@@ -79,6 +79,8 @@ class RewardsCfg:
     fall = RewardTermCfg(func=rew.fall, weight=-5.0)
     limits = RewardTermCfg(func=mdp.joint_pos_limits, weight=-10.0)
     smooth = RewardTermCfg(func=mdp.action_rate_l2, weight=-0.01)
+    joint_acc_l2 = RewardTermCfg(func=mdp.joint_acc_l2, weight=-2.5e-7)
+    joint_vel_l2 = RewardTermCfg(func=mdp.joint_vel_l2, weight=-1e-4)
 
 
 @configclass
